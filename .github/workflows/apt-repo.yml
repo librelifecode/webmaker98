@@ -1,0 +1,67 @@
+# Rebuilds the APT repository on GitHub Pages (https://librelifecode.github.io/webmaker98/)
+# whenever a release is published, from the .deb files attached to every full (non-beta) release.
+# Needs: the repository secret APT_SIGNING_KEY (the armored private signing key), and
+# Settings > Pages > Source set to "GitHub Actions".
+name: Publish APT repository
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the .deb from every full release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir debs
+          for tag in $(gh release list --exclude-pre-releases --exclude-drafts --limit 200 \
+                         --json tagName --jq '.[].tagName'); do
+            gh release download "$tag" --pattern 'webmaker98_*_all.deb' --dir debs || echo "no .deb in $tag"
+          done
+          ls -l debs
+
+      - name: Load the signing key
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          if [ -z "$APT_SIGNING_KEY" ]; then
+            echo "::error::The APT_SIGNING_KEY secret is missing"; exit 1
+          fi
+          GNUPGHOME="$RUNNER_TEMP/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          printf '%s\n' "$APT_SIGNING_KEY" | GNUPGHOME="$GNUPGHOME" gpg --batch --import
+          echo "GNUPGHOME=$GNUPGHOME" >> "$GITHUB_ENV"
+
+      - name: Build the repository
+        run: |
+          command -v apt-ftparchive || { sudo apt-get update && sudo apt-get install -y apt-utils; }
+          packaging/build-apt-repo.sh debs site
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

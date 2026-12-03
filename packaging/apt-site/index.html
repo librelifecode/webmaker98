@@ -1,0 +1,54 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebMaker 98 - APT repository</title>
+<style type="text/css">
+body { background: #008080; margin: 0; padding: 24px 12px; font-family: Tahoma, Verdana, "DejaVu Sans", sans-serif;
+       font-size: 15px; color: #000; }
+.win { max-width: 760px; margin: 0 auto; background: #c0c0c0; border: 2px solid; border-color: #fff #000 #000 #fff;
+       box-shadow: inset -1px -1px #808080, inset 1px 1px #dfdfdf; }
+.title { background: linear-gradient(90deg, #000080, #1084d0); color: #fff; font-weight: bold; padding: 4px 8px; }
+.body { padding: 14px 18px 18px; }
+h1 { font-size: 22px; margin: 4px 0 10px; }
+h2 { font-size: 16px; margin: 20px 0 6px; }
+pre { background: #000; color: #c0ffc0; padding: 10px 12px; overflow-x: auto; border: 2px solid;
+      border-color: #808080 #fff #fff #808080; font-size: 13px; line-height: 1.5; }
+code { font-family: "Courier New", "DejaVu Sans Mono", monospace; }
+.small { font-size: 13px; color: #303030; }
+a { color: #0000ee; } a:visited { color: #551a8b; }
+</style>
+</head>
+<body>
+<div class="win">
+<div class="title">WebMaker 98 - APT repository</div>
+<div class="body">
+<h1>Install WebMaker 98 with apt</h1>
+<p>WebMaker 98 is a drag-and-drop builder for old-school, 90s-style home pages.
+This page is its package repository for Debian, Ubuntu, Linux Mint and other apt-based systems.
+Latest version: <b>@VERSION@</b>.</p>
+
+<h2>1. One-time setup</h2>
+<p>Copy and paste these two commands into a terminal. They add the repository's signing key and the
+repository itself.</p>
+<pre><code>sudo wget -qO /usr/share/keyrings/webmaker98.gpg https://librelifecode.github.io/webmaker98/webmaker98.gpg
+echo "deb [signed-by=/usr/share/keyrings/webmaker98.gpg] https://librelifecode.github.io/webmaker98 stable main" | sudo tee /etc/apt/sources.list.d/webmaker98.list</code></pre>
+
+<h2>2. Install</h2>
+<pre><code>sudo apt update
+sudo apt install webmaker98</code></pre>
+<p>New versions then arrive with your normal updates (<code>sudo apt upgrade</code>).</p>
+
+<h2>Removing it</h2>
+<pre><code>sudo apt remove webmaker98
+sudo rm /etc/apt/sources.list.d/webmaker98.list /usr/share/keyrings/webmaker98.gpg</code></pre>
+
+<p class="small">Signing key fingerprint: <code>@FINGERPRINT@</code><br>
+Source code, and <code>.deb</code> downloads without the repository:
+<a href="https://github.com/librelifecode/webmaker98">github.com/librelifecode/webmaker98</a>.
+WebMaker 98 is free software under the GNU GPL v3 or later.</p>
+</div>
+</div>
+</body>
+</html>
