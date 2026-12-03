@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Libre Life
 """Fetching retro graphics from the web.
 
 * GifCities (https://gifcities.org) - the Internet Archive's search engine for

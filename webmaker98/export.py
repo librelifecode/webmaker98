@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Libre Life
 """Turns a WebMaker 98 project into a folder of plain static HTML + images."""
 import hashlib
 import html

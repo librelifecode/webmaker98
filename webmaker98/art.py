@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Libre Life
 """Procedurally generated retro graphics: tiled backgrounds, clip art,
 under-construction banners, hit counters, 88x31 badges and dividers.
 

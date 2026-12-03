@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Libre Life
 # Builds dist/webmaker98_<version>_all.deb   (run from anywhere)
 set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -65,9 +67,20 @@ Upstream-Name: webmaker98
 Source: https://github.com/librelifecode/webmaker98
 
 Files: *
-Copyright: 2026 Libre Life
-License: none-specified
- No license has been chosen yet; all rights reserved by the author.
+Copyright: 2026 Libre Life <me@librelife.org>
+License: GPL-3+
+ This program is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+ .
+ This program is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+ .
+ On Debian systems, the complete text of the GNU General Public
+ License version 3 can be found in "/usr/share/common-licenses/GPL-3".
 COPY
 
 cat > "$PKG/DEBIAN/postinst" <<'POST'

@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Libre Life
 """WebMaker 98 - the drag-and-drop editor window."""
 import copy
 import json
@@ -2846,7 +2848,10 @@ class App(tk.Tk):
     def show_about(self):
         from . import __version__
         messagebox.showinfo("About", f"WebMaker 98  (version {__version__})\n\nBuild a totally radical 90s home page\n"
-                                     "without writing a single <TAG>.\n\nBest viewed at 800x600.", parent=self)
+                                     "without writing a single <TAG>.\n\nBest viewed at 800x600.\n\n"
+                                     "Copyright (C) 2026 Libre Life\n"
+                                     "Free software under the GNU GPL v3 or later.\n"
+                                     "https://github.com/librelifecode/webmaker98", parent=self)
 
 
 HELP_TEXT = """\

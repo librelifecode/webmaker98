@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Libre Life
 """Project data model: element types, their editable properties, themes."""
 import copy
 import datetime

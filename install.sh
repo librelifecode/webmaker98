@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Libre Life
 # Adds WebMaker 98 to your applications menu (no root needed).
 set -e
 HERE="$(cd "$(dirname "$0")" && pwd)"

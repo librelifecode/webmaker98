@@ -58,3 +58,12 @@ You need Python 3 with Tkinter and Pillow. On Debian/Ubuntu: `sudo apt install p
 music). Upload the whole folder to any static host, such as Neocities, GitHub Pages or your own server.
 Projects save as `.wm98` files, which are JSON. Pictures are linked by their path on disk, so keep your
 picture files where they are.
+
+## License
+
+WebMaker 98 is free software, released under the
+[GNU General Public License v3.0 or later](LICENSE). You may use, share and change it.
+If you share a changed version, it has to stay under the same license.
+
+The license covers WebMaker 98's own code, and the clip art and backgrounds it draws itself.
+GIFs from GifCities and textures from Texture Station belong to their original creators.

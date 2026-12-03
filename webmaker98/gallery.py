@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Libre Life
 """The Web Gallery window: search GifCities and browse Texture Station, then
 drag results straight onto the page."""
 import queue
