@@ -2844,7 +2844,8 @@ class App(tk.Tk):
         bevel_button(win, "OK", win.destroy, width=10).pack(pady=(0, 8))
 
     def show_about(self):
-        messagebox.showinfo("About", "WebMaker 98\n\nBuild a totally radical 90s home page\n"
+        from . import __version__
+        messagebox.showinfo("About", f"WebMaker 98  (version {__version__})\n\nBuild a totally radical 90s home page\n"
                                      "without writing a single <TAG>.\n\nBest viewed at 800x600.", parent=self)
 
 

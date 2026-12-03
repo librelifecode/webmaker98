@@ -2,7 +2,19 @@
 
 A drag-and-drop static site generator for making old-school, Web 1.0, 90s-style home pages, with no coding.
 
-## Run it
+## Install (Debian / Ubuntu / Mint)
+
+Download `webmaker98_<version>_all.deb` from the
+[Releases page](https://github.com/librelifecode/webmaker98/releases), then run:
+
+```
+sudo apt install ./webmaker98_1.0.0~beta1_all.deb
+```
+
+WebMaker 98 then appears in your applications menu, and `.wm98` files open with it.
+To build the package yourself, run `./packaging/build-deb.sh`; the result lands in `dist/`.
+
+## Run it from source
 
 ```
 ./webmaker98.sh
