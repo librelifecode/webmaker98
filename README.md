@@ -8,7 +8,7 @@ Download `webmaker98_<version>_all.deb` from the
 [Releases page](https://github.com/librelifecode/webmaker98/releases), then run:
 
 ```
-sudo apt install ./webmaker98_1.0.0~beta1_all.deb
+sudo apt install ./webmaker98_*_all.deb
 ```
 
 WebMaker 98 then appears in your applications menu, and `.wm98` files open with it.
