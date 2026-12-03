@@ -27,8 +27,20 @@ GRAY, DARK, DARKER, WHITE, NAVY = "#c0c0c0", "#808080", "#404040", "#ffffff", "#
 PAD = 40          # gap around the page on the canvas
 GRID = 8
 HANDLE = 7
-UI_FONT = ("DejaVu Sans", 9)
-UI_BOLD = ("DejaVu Sans", 9, "bold")
+IS_MAC = sys.platform == "darwin"
+MOD = "Command" if IS_MAC else "Control"      # key modifier for shortcuts
+ACC = "Command-" if IS_MAC else "Ctrl+"       # how menus show it (macOS turns "Command-" into ⌘)
+UI_FAMILY = "Helvetica" if IS_MAC else "DejaVu Sans"
+MONO_FAMILY = "Menlo" if IS_MAC else "DejaVu Sans Mono"
+UI_BUMP = 2 if IS_MAC else 0                    # macOS Tk sizes are in points and look smaller
+
+
+def ui(size, *style):
+    return (UI_FAMILY, size + UI_BUMP) + style
+
+
+UI_FONT = ui(9)
+UI_BOLD = ui(9, "bold")
 CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".config", "webmaker98")
 CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "webmaker98")
 
@@ -130,7 +142,8 @@ class ScrollFrame(tk.Frame):
 
     def __init__(self, master, width=None):
         super().__init__(master, bg=GRAY)
-        self.canvas = tk.Canvas(self, bg=GRAY, highlightthickness=0, width=width or 10)
+        self.canvas = tk.Canvas(self, bg=GRAY, highlightthickness=0, width=width or 10,
+                                yscrollincrement=4 if IS_MAC else 0)
         self.vsb = tk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.inner = tk.Frame(self.canvas, bg=GRAY)
         self._win = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
@@ -145,7 +158,10 @@ class ScrollFrame(tk.Frame):
     def _on_enter(self, _e):
         self.bind_all("<Button-4>", lambda e: self._scroll(-2))
         self.bind_all("<Button-5>", lambda e: self._scroll(2))
-        self.bind_all("<MouseWheel>", lambda e: self._scroll(-1 if e.delta > 0 else 1))
+        if IS_MAC:
+            self.bind_all("<MouseWheel>", lambda e: self._scroll(-e.delta))
+        else:
+            self.bind_all("<MouseWheel>", lambda e: self._scroll(-1 if e.delta > 0 else 1))
 
     def _on_leave(self, _e):
         w = self.winfo_containing(*self.winfo_pointerxy())
@@ -163,6 +179,67 @@ class ScrollFrame(tk.Frame):
         self.canvas.yview_moveto(0)
 
 
+class FlatButton(tk.Label):
+    """A Label that behaves like a button. macOS draws real buttons natively and ignores
+    their colours and bevels, so on a Mac the retro grey buttons (and the pressed-in look of
+    toggle buttons) are made from Labels instead."""
+
+    def __init__(self, master, command=None, highlightthickness=None, **kw):
+        kw.setdefault("relief", "raised")
+        kw.setdefault("bd", 2)
+        kw.setdefault("cursor", "hand2")
+        super().__init__(master, **kw)
+        self._command = command
+        self._relief = self.cget("relief")
+        self._down = False
+        self.bind("<ButtonPress-1>", self._press, add="+")
+        self.bind("<ButtonRelease-1>", self._release, add="+")
+        self.bind("<Enter>", lambda e: self._hover(True), add="+")
+        self.bind("<Leave>", lambda e: self._hover(False), add="+")
+
+    def _enabled(self):
+        return str(super().cget("state")) != "disabled"
+
+    def _hover(self, inside):
+        if self._enabled():
+            super().configure(state="active" if inside else "normal")
+
+    def _press(self, _e):
+        if self._enabled():
+            self._down = True
+            super().configure(relief="sunken")
+
+    def _release(self, e):
+        if not self._down:
+            return
+        self._down = False
+        super().configure(relief=self._relief)
+        if 0 <= e.x < self.winfo_width() and 0 <= e.y < self.winfo_height():
+            self.invoke()
+
+    def invoke(self):
+        if self._enabled() and self._command:
+            return self._command()
+
+    def configure(self, cnf=None, **kw):
+        if cnf:
+            kw.update(cnf)
+        if "command" in kw:
+            self._command = kw.pop("command")
+        if "relief" in kw:
+            self._relief = kw["relief"]
+        return super().configure(**kw) if kw else None
+
+    config = configure
+
+    def cget(self, key):
+        return self._command if key == "command" else super().cget(key)
+
+
+# real tk.Buttons on Linux; Label-made ones on macOS (or when testing that path on Linux)
+Button = FlatButton if (IS_MAC or os.environ.get("WEBMAKER_FLAT_BUTTONS")) else tk.Button
+
+
 def title_bar(parent, text):
     f = tk.Frame(parent, bg=NAVY)
     tk.Label(f, text=" " + text, bg=NAVY, fg=WHITE, font=UI_BOLD, anchor="w").pack(side="left", fill="x",
@@ -171,7 +248,7 @@ def title_bar(parent, text):
 
 
 def bevel_button(parent, text, command, image=None, width=None, tip=None):
-    b = tk.Button(parent, text=text, command=command, image=image, compound="left" if image else None,
+    b = Button(parent, text=text, command=command, image=image, compound="left" if image else None,
                   bg=GRAY, activebackground="#d4d0c8", relief="raised", bd=2, font=UI_FONT, padx=6, pady=1,
                   highlightthickness=0)
     if width:
@@ -241,6 +318,10 @@ class App(tk.Tk):
         self.refresh_all()
         self.after(60, self._animate)
         self.protocol("WM_DELETE_WINDOW", self.quit_app)
+        if IS_MAC:
+            self.createcommand("tk::mac::Quit", self.quit_app)
+            self.createcommand("tk::mac::ShowHelp", self.show_help)
+            self.createcommand("::tk::mac::OpenDocument", self._open_from_finder)
 
     # ------------------------------------------------------------ setup
     def _style(self):
@@ -270,7 +351,7 @@ class App(tk.Tk):
             except tk.TclError:
                 pass
             return "break"
-        for key in ("<Control-a>", "<Control-A>"):
+        for key in (f"<{MOD}-a>", f"<{MOD}-A>"):
             self.bind_class("Text", key, text_all)
             for cls in ("Entry", "Spinbox", "TEntry", "TCombobox"):
                 self.bind_class(cls, key, entry_all)
@@ -300,30 +381,30 @@ class App(tk.Tk):
         kw = dict(tearoff=0, bg=GRAY, activebackground=NAVY, activeforeground=WHITE)
 
         m = tk.Menu(mb, **kw)
-        m.add_command(label="New Site", accelerator="Ctrl+N", command=self.new_site)
+        m.add_command(label="New Site", accelerator=ACC + "N", command=self.new_site)
         m.add_command(label="New Site from Example", command=lambda: self.new_site(sample=True))
-        m.add_command(label="Open...", accelerator="Ctrl+O", command=self.open_site)
+        m.add_command(label="Open...", accelerator=ACC + "O", command=self.open_site)
         m.add_separator()
-        m.add_command(label="Save", accelerator="Ctrl+S", command=self.save)
-        m.add_command(label="Save As...", accelerator="Ctrl+Shift+S", command=self.save_as)
+        m.add_command(label="Save", accelerator=ACC + "S", command=self.save)
+        m.add_command(label="Save As...", accelerator=ACC + ("Shift-S" if IS_MAC else "Shift+S"), command=self.save_as)
         m.add_separator()
         m.add_command(label="Search GifCities for GIFs...", command=lambda: self.open_gallery("gif"))
         m.add_command(label="Texture Station Backgrounds...", command=lambda: self.open_gallery("tex"))
         m.add_separator()
         m.add_command(label="Preview in Browser", accelerator="F5", command=self.preview)
-        m.add_command(label="Export Web Site...", accelerator="Ctrl+E", command=self.export)
+        m.add_command(label="Export Web Site...", accelerator=ACC + "E", command=self.export)
         m.add_separator()
-        m.add_command(label="Exit", accelerator="Ctrl+Q", command=self.quit_app)
+        m.add_command(label="Exit", accelerator=ACC + "Q", command=self.quit_app)
         mb.add_cascade(label="File", menu=m, underline=0)
 
         m = tk.Menu(mb, **kw)
-        m.add_command(label="Undo", accelerator="Ctrl+Z", command=self.undo)
-        m.add_command(label="Redo", accelerator="Ctrl+Y", command=self.redo)
+        m.add_command(label="Undo", accelerator=ACC + "Z", command=self.undo)
+        m.add_command(label="Redo", accelerator=ACC + "Y", command=self.redo)
         m.add_separator()
-        m.add_command(label="Cut", accelerator="Ctrl+X", command=self.cut)
-        m.add_command(label="Copy", accelerator="Ctrl+C", command=self.copy)
-        m.add_command(label="Paste", accelerator="Ctrl+V", command=self.paste)
-        m.add_command(label="Duplicate", accelerator="Ctrl+D", command=self.duplicate)
+        m.add_command(label="Cut", accelerator=ACC + "X", command=self.cut)
+        m.add_command(label="Copy", accelerator=ACC + "C", command=self.copy)
+        m.add_command(label="Paste", accelerator=ACC + "V", command=self.paste)
+        m.add_command(label="Duplicate", accelerator=ACC + "D", command=self.duplicate)
         m.add_command(label="Delete", accelerator="Del", command=self.delete_selected)
         m.add_separator()
         m.add_command(label="Bring to Front", accelerator="PgUp", command=lambda: self.restack("front"))
@@ -354,9 +435,9 @@ class App(tk.Tk):
         mb.add_cascade(label="Themes", menu=m, underline=0)
 
         m = tk.Menu(mb, **kw)
-        m.add_command(label="Zoom In", accelerator="Ctrl++", command=lambda: self.zoom_step(1))
-        m.add_command(label="Zoom Out", accelerator="Ctrl+-", command=lambda: self.zoom_step(-1))
-        m.add_command(label="Actual Size (100%)", accelerator="Ctrl+0", command=lambda: self.set_zoom(1.0))
+        m.add_command(label="Zoom In", accelerator=ACC + "+", command=lambda: self.zoom_step(1))
+        m.add_command(label="Zoom Out", accelerator=ACC + "-", command=lambda: self.zoom_step(-1))
+        m.add_command(label="Actual Size (100%)", accelerator=ACC + "0", command=lambda: self.set_zoom(1.0))
         m.add_command(label="Fit Page Width", command=self.zoom_fit)
         m.add_separator()
         m.add_checkbutton(label="Show Grid", variable=self.show_grid, command=self.redraw)
@@ -479,12 +560,20 @@ class App(tk.Tk):
         c.bind("<Double-Button-1>", self._on_double)
         c.bind("<Motion>", self._on_hover)
         c.bind("<ButtonPress-3>", self._on_context)
+        if IS_MAC:  # Mac right-click is button 2, and Control-click means right-click too
+            c.bind("<ButtonPress-2>", self._on_context)
+            c.bind("<Control-ButtonPress-1>", self._on_context)
+            c.bind("<Command-MouseWheel>", lambda e: self.zoom_step(1 if e.delta > 0 else -1, e.x, e.y))
         c.bind("<Button-4>", lambda e: self._wheel(e, -40))
         c.bind("<Button-5>", lambda e: self._wheel(e, 40))
         c.bind("<Control-Button-4>", lambda e: self.zoom_step(1, e.x, e.y))
         c.bind("<Control-Button-5>", lambda e: self.zoom_step(-1, e.x, e.y))
         c.bind("<Control-MouseWheel>", lambda e: self.zoom_step(1 if e.delta > 0 else -1, e.x, e.y))
-        c.bind("<MouseWheel>", lambda e: self._wheel(e, -40 if e.delta > 0 else 40))
+        if IS_MAC:  # trackpads send many small steps; follow their size for smooth scrolling
+            c.bind("<MouseWheel>", lambda e: self._wheel(e, -e.delta * 4))
+            c.bind("<Shift-MouseWheel>", lambda e: self.canvas.xview_scroll(-e.delta * 4, "units"))
+        else:
+            c.bind("<MouseWheel>", lambda e: self._wheel(e, -40 if e.delta > 0 else 40))
         c.bind("<Configure>", self._on_canvas_configure)
         self._last_origin = None
 
@@ -505,7 +594,7 @@ class App(tk.Tk):
         photo = ImageTk.PhotoImage(pil_img)
         self._tile_imgs.append(photo)
         t = tk.Label(parent, image=photo, text=text, compound="top", bg=GRAY, relief="raised", bd=2,
-                     width=92, height=58, font=("DejaVu Sans", 8), cursor="hand2", wraplength=92)
+                     width=92, height=58, font=ui(8), cursor="hand2", wraplength=92)
         t.grid(row=row, column=col, padx=2, pady=2, sticky="nsew")
         t._photo = photo
         t.bind("<ButtonPress-1>", lambda e: self._drag_start(e, payload, t))
@@ -1598,7 +1687,7 @@ class App(tk.Tk):
             c.create_polygon(x0 + 12, my - 7, x0 + 12, my + 7, x0 + 24, my, fill="#00ff00", tags=tags)
             name = os.path.basename(el["src"]) if el.get("src") else "(double-click to choose music)"
             c.create_text(x0 + 32, my, text="♫ " + name, fill="#00ff00", anchor="w",
-                          font=("DejaVu Sans Mono", 9), tags=tags, width=max(1, el["w"] - 40))
+                          font=(MONO_FAMILY, 9 + UI_BUMP), tags=tags, width=max(1, el["w"] - 40))
 
         elif t == "box":
             bw = int(el["border_width"]) if el["border"] != "none" else 0
@@ -1921,26 +2010,26 @@ class App(tk.Tk):
             return h
 
         b = self.bind_all
-        b("<Control-n>", lambda e: self.new_site())
-        b("<Control-o>", lambda e: self.open_site())
-        b("<Control-s>", lambda e: self.save())
-        b("<Control-S>", lambda e: self.save_as())
-        b("<Control-e>", lambda e: self.export())
-        b("<Control-q>", lambda e: self.quit_app())
+        b(f"<{MOD}-n>", lambda e: self.new_site())
+        b(f"<{MOD}-o>", lambda e: self.open_site())
+        b(f"<{MOD}-s>", lambda e: self.save())
+        b(f"<{MOD}-S>", lambda e: self.save_as())
+        b(f"<{MOD}-e>", lambda e: self.export())
+        b(f"<{MOD}-q>", lambda e: self.quit_app())
         b("<F5>", lambda e: self.preview())
         b("<F1>", lambda e: self.show_help())
-        for k in ("<Control-plus>", "<Control-equal>", "<Control-KP_Add>"):
+        for k in (f"<{MOD}-plus>", f"<{MOD}-equal>", f"<{MOD}-KP_Add>"):
             b(k, lambda e: self.zoom_step(1))
-        for k in ("<Control-minus>", "<Control-KP_Subtract>"):
+        for k in (f"<{MOD}-minus>", f"<{MOD}-KP_Subtract>"):
             b(k, lambda e: self.zoom_step(-1))
-        b("<Control-0>", lambda e: self.set_zoom(1.0))
-        b("<Control-z>", guard(self.undo))
-        b("<Control-y>", guard(self.redo))
-        b("<Control-Z>", guard(self.redo))
-        b("<Control-c>", guard(self.copy))
-        b("<Control-x>", guard(self.cut))
-        b("<Control-v>", guard(self.paste))
-        b("<Control-d>", guard(self.duplicate))
+        b(f"<{MOD}-0>", lambda e: self.set_zoom(1.0))
+        b(f"<{MOD}-z>", guard(self.undo))
+        b(f"<{MOD}-y>", guard(self.redo))
+        b(f"<{MOD}-Z>", guard(self.redo))
+        b(f"<{MOD}-c>", guard(self.copy))
+        b(f"<{MOD}-x>", guard(self.cut))
+        b(f"<{MOD}-v>", guard(self.paste))
+        b(f"<{MOD}-d>", guard(self.duplicate))
         b("<Delete>", guard(self.delete_selected))
         b("<BackSpace>", guard(self.delete_selected))
         b("<Escape>", guard(self.select_none))
@@ -2312,7 +2401,7 @@ class App(tk.Tk):
             top = tk.Frame(cell, bg=GRAY)
             top.pack(fill="x")
             tk.Label(top, text=os.path.basename(val) if val else "(none)", bg=WHITE, relief="sunken", bd=2,
-                     anchor="w", width=14).pack(side="left", fill="x", expand=True)
+                     anchor="w", width=9).pack(side="left", fill="x", expand=True)
             bevel_button(top, "Browse...", lambda: self.choose_file(target, key, kind)).pack(side="left", padx=2)
             bevel_button(top, "x", lambda: self.set_prop(target, key, "", rebuild=True), tip="Remove").pack(
                 side="left")
@@ -2330,21 +2419,21 @@ class App(tk.Tk):
                 ph = ImageTk.PhotoImage(art.bg_mode_icon(mode))
                 self._prop_imgs.append(ph)
                 on = mode == cur
-                b = tk.Button(grid, image=ph, text=label, compound="top", font=("DejaVu Sans", 7),
+                b = Button(grid, image=ph, text=label, compound="top", font=ui(7),
                               relief="sunken" if on else "raised", bd=2, bg=NAVY if on else GRAY,
                               fg=WHITE if on else "#000000", activebackground="#d4d0c8", highlightthickness=0,
                               padx=1, pady=1, width=44,
                               command=lambda m=mode: self.set_prop(target, "bg_mode", m, rebuild=True))
-                b.grid(row=i // 4, column=i % 4, padx=1, pady=1)
+                b.grid(row=i // 3, column=i % 3, padx=1, pady=1)
                 Tooltip(b, model.BG_MODE_HINTS[mode])
             if not (target.get("bg_image") or target.get("bg_pattern") not in (None, "", "none")):
                 tk.Label(cell, text="(choose a background picture first)", bg=GRAY, fg="#606060",
-                         font=("DejaVu Sans", 8)).pack(anchor="w")
+                         font=ui(8)).pack(anchor="w")
 
         elif kind in ("clipart", "badge", "background"):
             if kind == "clipart":
                 items = [(k, art.clipart(k)[0][0], v[0]) for k, v in art.CLIPART.items()]
-                cols, size = 4, (40, 40)
+                cols, size = 3, (40, 40)
             elif kind == "badge":
                 items = [(k, art.badge_image(k), f"{v[0].title()} {v[1]}") for k, v in art.BADGES.items()]
                 cols, size = 2, (88, 31)
@@ -2358,7 +2447,7 @@ class App(tk.Tk):
                             for y in range(0, 30, tile.height):
                                 img.paste(tile, (x, y))
                     items.append((k, img, lbl))
-                cols, size = 4, (40, 30)
+                cols, size = 3, (40, 30)
             self._image_grid(cell, items, val, cols, size, lambda k: self._pick_art(target, key, kind, k))
 
     def _image_grid(self, parent, items, current, cols, size, on_pick):
@@ -2367,7 +2456,7 @@ class App(tk.Tk):
             im.thumbnail(size)
             ph = ImageTk.PhotoImage(im)
             self._prop_imgs.append(ph)
-            b = tk.Button(parent, image=ph, bg=NAVY if k == current else GRAY, relief="sunken" if k == current
+            b = Button(parent, image=ph, bg=NAVY if k == current else GRAY, relief="sunken" if k == current
                           else "raised", bd=2, command=lambda k=k: on_pick(k), highlightthickness=0,
                           activebackground="#d4d0c8")
             b.grid(row=i // cols, column=i % cols, padx=1, pady=1)
@@ -2479,14 +2568,14 @@ class App(tk.Tk):
         cb = ttk.Combobox(cell, textvariable=var, values=self._link_choices())
         cb.pack(fill="x")
         tk.Label(cell, text="Pick a page, or type a web address", bg=GRAY, fg="#404040",
-                 font=("DejaVu Sans", 8)).pack(anchor="w")
+                 font=ui(8)).pack(anchor="w")
         var.trace_add("write", lambda *a: self.set_prop(target, key, self._link_from_display(var.get())))
 
     # ---- formatted-text editor (B / I / U / Link)
     def _rich_editor(self, cell, target):
         bar = tk.Frame(cell, bg=GRAY)
         bar.pack(fill="x", pady=(0, 2))
-        base = ("DejaVu Sans", 10)
+        base = ui(10)
         t = tk.Text(cell, height=7, width=24, wrap="word", bg=WHITE, relief="sunken", bd=2, undo=True,
                     font=base, exportselection=False)
         t.tag_configure("u", underline=True)
@@ -2611,17 +2700,17 @@ class App(tk.Tk):
             b = bevel_button(bar, txt, cmd, tip=tip)
             b.configure(font=fnt, padx=4 if len(txt) == 1 else 6)
             b.pack(side="left", padx=1)
-        t.bind("<Control-b>", lambda e: toggle("b"))
-        t.bind("<Control-i>", lambda e: toggle("i"))
-        t.bind("<Control-u>", lambda e: toggle("u"))
-        t.bind("<Control-k>", lambda e: link())
+        t.bind(f"<{MOD}-b>", lambda e: toggle("b"))
+        t.bind(f"<{MOD}-i>", lambda e: toggle("i"))
+        t.bind(f"<{MOD}-u>", lambda e: toggle("u"))
+        t.bind(f"<{MOD}-k>", lambda e: link())
         t.bind("<KeyRelease>", lambda e: (refresh(), commit()) if e.keysym not in (
             "Shift_L", "Shift_R", "Control_L", "Control_R", "Left", "Right", "Up", "Down") else None)
         t.bind("<<Paste>>", lambda e: self.after_idle(lambda: (refresh(), commit())))
         t.bind("<<Cut>>", lambda e: self.after_idle(lambda: (refresh(), commit())))
         refresh()
         tk.Label(cell, text="Highlight words, then press B / I / U / Link", bg=GRAY, fg="#404040",
-                 font=("DejaVu Sans", 8), wraplength=190, justify="left").pack(anchor="w")
+                 font=ui(8), wraplength=190, justify="left").pack(anchor="w")
         self._text_widget = t
 
     def _ask_link(self, current=""):
@@ -2861,6 +2950,12 @@ class App(tk.Tk):
             self._open_browser(index)
         self.hint(f"Exported to {out}")
 
+    def _open_from_finder(self, *paths):
+        for p in paths:
+            if p.endswith(EXT) and self._confirm_discard():
+                self.open_path(p)
+                return
+
     def quit_app(self):
         if self._confirm_discard():
             self._save_settings()
@@ -2874,7 +2969,7 @@ class App(tk.Tk):
         win.geometry("560x520")
         title_bar(win, "How to use WebMaker 98").pack(fill="x")
         t = tk.Text(win, wrap="word", bg="#ffffe1", relief="sunken", bd=2, padx=10, pady=8,
-                    font=("DejaVu Sans", 10))
+                    font=ui(10))
         t.pack(fill="both", expand=True, padx=6, pady=6)
         t.insert("1.0", HELP_TEXT)
         t.configure(state="disabled")
@@ -2923,7 +3018,7 @@ LAYERS (bottom right)
 BACKGROUNDS
   * Drop a background onto the page, then pick its Layout in Page Settings (right):
     Tile, Stretch, Fill, Fit, Center, Tile across or Tile down.
-  * Tick "Stays still when scrolling" for the classic fixed-background effect.
+  * Tick "Fixed background" so the background stays still while the page scrolls.
 
 MY LIBRARY
   * Library > Add Folder... (or the "+ Add a folder" buttons at the bottom of the Clip Art and
@@ -2961,7 +3056,9 @@ NOTE: browsers may wait for a click before playing music.
 
 
 def main():
-    path = sys.argv[1] if len(sys.argv) > 1 else None
+    # macOS may pass a "-psn_..." process id when launched from Finder; ignore it
+    args = [a for a in sys.argv[1:] if not a.startswith("-psn")]
+    path = args[0] if args else None
     app = App(path)
     app.mainloop()
 

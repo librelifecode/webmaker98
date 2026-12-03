@@ -11,7 +11,7 @@ from tkinter import ttk
 from PIL import Image, ImageSequence, ImageTk
 
 from . import online
-from .app import GRAY, NAVY, UI_BOLD, WHITE, ScrollFrame, Tooltip, bevel_button, title_bar
+from .app import GRAY, NAVY, UI_BOLD, WHITE, ScrollFrame, Tooltip, bevel_button, title_bar, ui
 
 THUMB = 72
 COLS = 8
@@ -178,7 +178,7 @@ class WebGallery(tk.Toplevel):
         quick.pack(fill="x", padx=4)
         tk.Label(quick, text="Try:", bg=GRAY).pack(side="left")
         for word in QUICK:
-            lab = tk.Label(quick, text=word, fg="#0000ee", bg=GRAY, cursor="hand2", font=("DejaVu Sans", 8, "underline"))
+            lab = tk.Label(quick, text=word, fg="#0000ee", bg=GRAY, cursor="hand2", font=ui(8, "underline"))
             lab.pack(side="left", padx=2)
             lab.bind("<Button-1>", lambda e, w=word: self.search(w))
         self.gif_grid = ScrollFrame(f)

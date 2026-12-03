@@ -14,10 +14,14 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 # ----------------------------------------------------------------- fonts
 _FONT_FILES = {
-    "bold": ["DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "FreeSansBold.ttf"],
-    "regular": ["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "FreeSans.ttf"],
-    "mono": ["DejaVuSansMono-Bold.ttf", "LiberationMono-Bold.ttf", "FreeMonoBold.ttf"],
-    "impact": ["Impact.ttf", "impact.ttf", "DejaVuSansCondensed-Bold.ttf", "DejaVuSans-Bold.ttf"],
+    # Linux fonts first, then ones every Mac has (Pillow searches the macOS font folders)
+    "bold": ["DejaVuSans-Bold.ttf", "LiberationSans-Bold.ttf", "FreeSansBold.ttf", "Arial Bold.ttf",
+             "Verdana Bold.ttf"],
+    "regular": ["DejaVuSans.ttf", "LiberationSans-Regular.ttf", "FreeSans.ttf", "Arial.ttf", "Verdana.ttf"],
+    "mono": ["DejaVuSansMono-Bold.ttf", "LiberationMono-Bold.ttf", "FreeMonoBold.ttf", "Courier New Bold.ttf",
+             "Andale Mono.ttf"],
+    "impact": ["Impact.ttf", "impact.ttf", "DejaVuSansCondensed-Bold.ttf", "DejaVuSans-Bold.ttf",
+               "Arial Black.ttf", "Arial Bold.ttf"],
 }
 
 

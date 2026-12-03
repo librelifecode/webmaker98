@@ -14,6 +14,19 @@ sudo apt install ./webmaker98_*_all.deb
 WebMaker 98 then appears in your applications menu, and `.wm98` files open with it.
 To build the package yourself, run `./packaging/build-deb.sh`; the result lands in `dist/`.
 
+## Install on a Mac (Apple Silicon or Intel)
+
+1. Install Python 3 from [python.org](https://www.python.org/downloads/macos/) (it includes the Tk
+   toolkit WebMaker 98 needs; Homebrew users need `brew install python python-tk`).
+2. Download `WebMaker98-<version>-macOS.zip`, unzip it, and drag **WebMaker 98** into Applications.
+3. The app isn't signed by Apple, so the first time you open it macOS will block it. Open
+   **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to WebMaker 98.
+4. On first start it offers to download one free picture library (Pillow). After that it starts straight away.
+
+On a Mac, shortcuts use the Command key (Command-S, Command-Z...), right-click or Control-click
+opens the item menu, and Command + scroll zooms. To build the Mac app yourself, run
+`./packaging/build-mac-app.sh`; the result lands in `dist/`.
+
 ## Run it from source
 
 ```
