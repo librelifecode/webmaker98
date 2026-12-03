@@ -64,6 +64,24 @@ o.x=Math.random()*window.innerWidth;}o.e.style.top=o.y+'px';o.e.style.left=o.x+'
 EFFECT_JS["sparkles + snow"] = EFFECT_JS["sparkle trail"] + EFFECT_JS["falling snow"]
 
 
+# Live hit counters: ask the free Abacus service to add one ("hit") and return the total,
+# then draw it with the counter's own digit pictures. Previews and repeat visitors (when
+# "each visitor once" is on) only read the total ("get"). On any failure the starting
+# number that is already on the page stays.
+COUNTER_JS = """
+(function(){var cs=document.querySelectorAll('.wm-counter');
+for(var i=0;i<cs.length;i++)(function(c){var key=c.getAttribute('data-key'),once=c.getAttribute('data-once')=='1',
+seen=false;try{seen=localStorage.getItem('wm98-seen-'+key)=='1';}catch(e){}
+var op=(@PREVIEW@||(once&&seen))?'get':'hit',x=new XMLHttpRequest();
+x.open('GET','@SERVICE@/'+op+'/@NS@/'+key,true);
+x.onload=function(){if(x.status!=200)return;var v;try{v=JSON.parse(x.responseText).value;}catch(e){return;}
+if(typeof v!='number')return;if(op=='hit'&&once){try{localStorage.setItem('wm98-seen-'+key,'1');}catch(e){}}
+var n=String(parseInt(c.getAttribute('data-start'),10)+v),d=parseInt(c.getAttribute('data-digits'),10),
+imgs=c.getAttribute('data-imgs').split('|');while(n.length<d)n='0'+n;
+var h='';for(var j=0;j<n.length;j++)h+='<img src="'+imgs[+n.charAt(j)]+'" alt="'+n.charAt(j)+'">';
+c.innerHTML=h;c.title=n+' visits';};x.send();})(cs[i]);})();"""
+
+
 def esc(s):
     return html.escape(str(s), quote=True)
 
@@ -73,7 +91,9 @@ def text_html(s):
 
 
 class Exporter:
-    def __init__(self, project, outdir):
+    def __init__(self, project, outdir, preview=False):
+        self.preview = preview
+        self.live_counters = False
         self.p = project
         self.out = outdir
         self.img_dir = os.path.join(outdir, "images")
@@ -266,9 +286,17 @@ class Exporter:
         hh = max(12, min(el["h"] - 6, 60))
         img = art.counter_image(el["number"], el["digits"], el["style"], hh)
         src = self.asset(("ctr", el["number"], el["digits"], el["style"], hh), [img])
+        still = f'<img src="{src}" width="{img.width}" height="{img.height}" alt="{el["number"]}">'
+        if el.get("mode", "live") == "live" and el.get("counter_key"):
+            digits = [self.asset(("ctrd", d, el["style"], hh), [im])
+                      for d, im in enumerate(art.counter_digit_images(el["style"], hh))]
+            self.live_counters = True
+            still = (f'<span class="wm-counter" data-key="{esc(el["counter_key"])}" '
+                     f'data-start="{int(el["number"])}" data-digits="{int(el["digits"])}" '
+                     f'data-once="{1 if el.get("count_once") else 0}" data-imgs="{"|".join(digits)}" '
+                     f'style="display:inline-flex">{still}</span>')
         return (f'<div class="wm-flex" style="justify-content:center;gap:8px">'
-                f'<span style="{self.font_css(page, el)}">{esc(el["label"])}</span>'
-                f'<img src="{src}" width="{img.width}" height="{img.height}" alt="{el["number"]}"></div>')
+                f'<span style="{self.font_css(page, el)}">{esc(el["label"])}</span>{still}</div>')
 
     def el_navbar(self, page, el):
         direction = "row" if el["orientation"] == "horizontal" else "column"
@@ -345,6 +373,7 @@ class Exporter:
             bg_attr = f' background="{esc(tile)}"'
             bg_css += f"background-image:url('{tile}');"
         fam = model.FONT_STACKS.get(page["font"], "serif")
+        self.live_counters = False
         body = []
         for el in page["elements"]:
             fn = getattr(self, "el_" + el["type"], None)
@@ -353,6 +382,10 @@ class Exporter:
             style = f"left:{el['x']}px;top:{el['y']}px;width:{el['w']}px;height:{el['h']}px;"
             body.append(f'<div class="wm-el" style="{style}">{fn(page, el)}</div>')
         effect = EFFECT_JS.get(page.get("effect"), "")
+        if self.live_counters:
+            effect += (COUNTER_JS.replace("@SERVICE@", model.COUNTER_SERVICE)
+                       .replace("@NS@", model.COUNTER_NAMESPACE)
+                       .replace("@PREVIEW@", "true" if self.preview else "false"))
         script = f"<script type=\"text/javascript\">{effect}\n</script>\n" if effect else ""
         return f"""<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
 <html>
@@ -383,8 +416,9 @@ a {{ color:{page['link_color']}; }} a:visited {{ color:{page['vlink_color']}; }}
         return os.path.join(self.out, "index.html")
 
 
-def export_site(project, outdir):
-    """Write the site. Returns (index_path, page_files_by_id, warnings)."""
-    ex = Exporter(project, outdir)
+def export_site(project, outdir, preview=False):
+    """Write the site. Returns (index_path, page_files_by_id, warnings).
+    preview=True makes live hit counters only read their count instead of adding a visit."""
+    ex = Exporter(project, outdir, preview)
     index = ex.run()
     return index, ex.files, ex.warnings

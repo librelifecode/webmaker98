@@ -682,6 +682,11 @@ def counter_image(number, digits=6, style="green", height=30):
     return img
 
 
+def counter_digit_images(style="green", height=30):
+    """Ten single-digit tiles (0-9) that a live counter strings together in the browser."""
+    return [counter_image(d, 1, style, height) for d in range(10)]
+
+
 BADGES = {
     "webmaker": ("MADE WITH", "WebMaker 98", (0, 0, 128), (255, 255, 0)),
     "800x600": ("BEST VIEWED AT", "800 x 600", (0, 0, 0), (0, 255, 0)),

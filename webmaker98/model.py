@@ -67,6 +67,9 @@ MARQUEE_DIRS = ["left", "right", "bounce"]
 ALIGNS = ["left", "center", "right"]
 HEADING_EFFECTS = ["none", "shadow", "outline", "glow", "rainbow", "3D"]
 LINK_STYLES = ["text", "button", "3D button", "neon"]
+COUNTER_MODES = ["live", "fixed number"]
+COUNTER_SERVICE = "https://abacus.jasoncameron.dev"
+COUNTER_NAMESPACE = "webmaker98"
 BOX_BORDERS = ["outset", "inset", "ridge", "groove", "solid", "dashed", "dotted", "double", "none"]
 
 # --------------------------------------------------------------- schema
@@ -128,10 +131,14 @@ ELEMENTS = {
         props=dict(text="UNDER CONSTRUCTION"),
         schema=[("text", "text", "Text", None)]),
     "counter": dict(
-        label="Hit Counter", size=(330, 36), hint="Visitor counter",
-        props=dict(label="You are visitor #", number=1337, digits=6, style="green", font="", size=14,
-                   color="", bold=True, italic=False),
-        schema=[("label", "text", "Label", None), ("number", "int", "Number", (0, 99999999)),
+        label="Hit Counter", size=(330, 36),
+        hint="Visitor counter. 'live' counts real visits to your published page using the free "
+             "Abacus counter service (visitors need to be online). 'fixed number' just shows the number.",
+        props=dict(label="You are visitor #", mode="live", number=0, count_once=False, digits=6,
+                   style="green", font="", size=14, color="", bold=True, italic=False),
+        schema=[("label", "text", "Label", None), ("mode", "choice", "Counts", COUNTER_MODES),
+                ("number", "int", "Start at", (0, 99999999)),
+                ("count_once", "bool", "Each visitor once", None),
                 ("digits", "int", "Digits", (1, 10)), ("style", "choice", "Style", list(art.COUNTER_STYLES))]
         + TEXT_STYLE),
     "navbar": dict(
@@ -212,6 +219,14 @@ def new_element(kind, x=0, y=0):
     el.update(copy.deepcopy(spec["props"]))
     if kind == "clipart":
         el["w"], el["h"] = art.CLIPART[el["art"]][1]
+    return renew(el)
+
+
+def renew(el):
+    """Give an element (e.g. a copy) its own id, and its own live-counter key."""
+    el["id"] = uid()
+    if el.get("type") == "counter":
+        el["counter_key"] = "wm-" + uuid.uuid4().hex[:24]
     return el
 
 
@@ -281,6 +296,8 @@ def ensure_defaults(proj):
             for k, v in spec["props"].items():
                 el.setdefault(k, copy.deepcopy(v))
             el.setdefault("id", uid())
+            if el["type"] == "counter" and not el.get("counter_key"):
+                el["counter_key"] = "wm-" + uuid.uuid4().hex[:24]
     return proj
 
 

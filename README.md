@@ -34,6 +34,10 @@ You need Python 3 with Tkinter and Pillow. On Debian/Ubuntu: `sudo apt install p
   bouncing mail and more), plus 12 badges.
 - **Backgrounds:** 16 tiled patterns (starfield, nebula, clouds, hearts, code rain, neon grid and more),
   or use your own tile image.
+- **Working hit counters:** a "live" Hit Counter counts real visits to your published site, using
+  the free [Abacus](https://abacus.jasoncameron.dev) counter service. It can count every visit or
+  each visitor once. Previews don't add visits. If the service can't be reached, the counter shows
+  its "Start at" number. "Fixed number" mode just shows the number you type.
 - **Themes:** 16 ready-made colour and background sets.
 - **Mouse effects:** sparkle cursor trail, falling snow or falling stars.
 - **Multiple pages:** Nav Bars link to every page automatically.

@@ -1979,7 +1979,7 @@ class App(tk.Tk):
         if not self.clipboard:
             return
         el = copy.deepcopy(self.clipboard)
-        el["id"] = model.uid()
+        model.renew(el)
         if at:
             el["x"], el["y"] = self._snap(at[0] - el["w"] / 2), self._snap(at[1] - el["h"] / 2)
         elif any(e["x"] == el["x"] and e["y"] == el["y"] for e in self.page["elements"]):
@@ -1999,7 +1999,7 @@ class App(tk.Tk):
         if not el:
             return
         new = copy.deepcopy(el)
-        new["id"] = model.uid()
+        model.renew(new)
         new["x"] += GRID * 2
         new["y"] += GRID * 2
         self.push_undo()
@@ -2015,7 +2015,7 @@ class App(tk.Tk):
         if not el:
             return
         new = copy.deepcopy(el)
-        new["id"] = model.uid()
+        model.renew(new)
         self.push_undo()
         self.project["pages"][idx]["elements"].append(new)
         self.mark_dirty()
@@ -2100,7 +2100,7 @@ class App(tk.Tk):
         for el in cur["elements"]:
             if el["type"] == "navbar":
                 n = copy.deepcopy(el)
-                n["id"] = model.uid()
+                model.renew(n)
                 page["elements"].append(n)
         self.project["pages"].append(page)
         self.page_idx = len(self.project["pages"]) - 1
@@ -2115,7 +2115,7 @@ class App(tk.Tk):
         page["id"] = model.uid()
         page["title"] += " (copy)"
         for el in page["elements"]:
-            el["id"] = model.uid()
+            model.renew(el)
         self.project["pages"].insert(self.page_idx + 1, page)
         self.page_idx += 1
         self.selected = None
@@ -2784,7 +2784,7 @@ class App(tk.Tk):
         try:
             if os.path.isdir(out):
                 shutil.rmtree(out)
-            _, files, warnings = export.export_site(self.project, out)
+            _, files, warnings = export.export_site(self.project, out, preview=True)
         except Exception as ex:
             messagebox.showerror(APP, f"Preview failed:\n{ex}", parent=self)
             return
@@ -2908,8 +2908,15 @@ PUBLISHING
   * Export Site writes plain HTML pages + an images folder. Upload the whole folder to any
     web host and you're on the information superhighway!
 
-NOTE: Hit counters show the number you type in (a plain web site can't count visitors by itself),
-and browsers may wait for a click before playing music.
+HIT COUNTERS
+  * A "live" Hit Counter counts real visits to your published site, using the free Abacus
+    counter service (abacus.jasoncameron.dev). Visitors need to be online, and if the service
+    can't be reached the counter just shows your "Start at" number.
+  * Previews (F5) only read the count, so testing your own pages doesn't add visits.
+  * "Each visitor once" stops the same person adding to the count by reloading the page.
+  * Copies of a counter get their own separate count.
+
+NOTE: browsers may wait for a click before playing music.
 """
 
 
