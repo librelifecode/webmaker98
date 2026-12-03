@@ -830,6 +830,43 @@ def tool_icon(kind):
 
 
 @functools.lru_cache(maxsize=None)
+def bg_mode_icon(mode):
+    """36x26 picture of how a background layout looks (a little sun picture laid out on a page)."""
+    W, H = 36, 26
+    img = Image.new("RGB", (W, H), (255, 255, 255))
+    d = ImageDraw.Draw(img)
+
+    def pic(x0, y0, x1, y1):
+        d.rectangle((x0, y0, x1 - 1, y1 - 1), fill=(90, 170, 255))
+        w, h = x1 - x0, y1 - y0
+        d.rectangle((x0, y0 + h * 0.7, x1 - 1, y1 - 1), fill=(60, 160, 60))
+        d.ellipse((x0 + w * 0.3, y0 + h * 0.15, x0 + w * 0.7, y0 + h * 0.15 + w * 0.4), fill=(255, 200, 0))
+
+    t = 9
+    if mode == "tile":
+        for x in range(1, W, t):
+            for y in range(1, H, t):
+                pic(x, y, x + t - 1, y + t - 1)
+    elif mode == "stretch":
+        pic(1, 1, W - 1, H - 1)
+    elif mode == "fill":
+        pic(1, -6, W - 1, H + 6)
+    elif mode == "fit":
+        d.rectangle((1, 1, W - 2, H - 2), fill=(200, 200, 200))
+        pic(W // 2 - 12, 1, W // 2 + 12, H - 1)
+    elif mode == "center":
+        pic(W // 2 - 6, H // 2 - 6, W // 2 + 6, H // 2 + 6)
+    elif mode == "tile-x":
+        for x in range(1, W, t):
+            pic(x, 1, x + t - 1, 1 + t)
+    elif mode == "tile-y":
+        for y in range(1, H, t):
+            pic(1, y, 1 + t, y + t - 1)
+    d.rectangle((0, 0, W - 1, H - 1), outline=(0, 0, 0))
+    return img
+
+
+@functools.lru_cache(maxsize=None)
 def layer_icon(name):
     """16x16 icons for the Layers panel: eye / eye_off / lock / unlock."""
     img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))

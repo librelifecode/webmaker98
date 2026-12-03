@@ -700,11 +700,12 @@ class App(tk.Tk):
             self.page["bg_image"] = path
             self.page["theme"] = "(custom)"
             self.theme_var.set("(custom)")
+            self.selected = None
             self.mark_dirty()
             self.redraw()
-            if not self.selected:
-                self.show_props()
-            self.hint(f"New background: {os.path.basename(path)}")
+            self.show_props()
+            self.hint(f"New background: {os.path.basename(path)}. Choose Tile, Stretch, Fill... under "
+                      f"Layout in Page Settings (right).")
             return
         hit = self._hit(px, py)
         if hit and hit["type"] == "image":
@@ -1264,26 +1265,41 @@ class App(tk.Tk):
         src = page.get("bg_image") or page.get("bg_pattern")
         if not src or src == "none":
             return None
-        key = ("bg", src, page["bg_color"], W, H, z)
+        mode = page.get("bg_mode", "tile")
+        key = ("bg", src, page["bg_color"], W, H, z, mode)
 
         def make():
             if page.get("bg_image"):
                 try:
-                    tile = Image.open(page["bg_image"]).convert("RGB")
+                    with Image.open(page["bg_image"]) as im:
+                        pic = im.convert("RGB")
                 except OSError:
                     return None
             else:
-                tile = art.background(page["bg_pattern"])
-                if tile is None:
+                pic = art.background(page["bg_pattern"])
+                if pic is None:
                     return None
-            if z != 1:
-                tile = tile.resize((max(1, round(tile.width * z)), max(1, round(tile.height * z))),
-                                   Image.NEAREST if z > 1 else Image.LANCZOS)
             img = Image.new("RGB", (W, H), page["bg_color"])
-            tw, th = max(1, tile.width), max(1, tile.height)
-            for x in range(0, W, tw):
-                for y in range(0, H, th):
-                    img.paste(tile, (x, y))
+            pw, ph = max(1, pic.width), max(1, pic.height)
+            if mode == "stretch":
+                img = pic.resize((W, H), Image.LANCZOS)
+            elif mode in ("fill", "fit"):
+                k = (max if mode == "fill" else min)(W / pw, H / ph)
+                big = pic.resize((max(1, round(pw * k)), max(1, round(ph * k))), Image.LANCZOS)
+                img.paste(big, ((W - big.width) // 2, (H - big.height) // 2))
+            else:  # tile / center / tile-x / tile-y use the picture at its real size
+                if z != 1:
+                    pic = pic.resize((max(1, round(pw * z)), max(1, round(ph * z))),
+                                     Image.NEAREST if z > 1 else Image.LANCZOS)
+                tw, th = pic.width, pic.height
+                if mode == "center":
+                    img.paste(pic, ((W - tw) // 2, (H - th) // 2))
+                else:
+                    xs = range(0, W, tw) if mode in ("tile", "tile-x") else [0]
+                    ys = range(0, H, th) if mode in ("tile", "tile-y") else [0]
+                    for x in xs:
+                        for y in ys:
+                            img.paste(pic, (x, y))
             return ImageTk.PhotoImage(img)
         return self.photo(key, make)
 
@@ -2093,8 +2109,8 @@ class App(tk.Tk):
         self.push_undo()
         cur = self.page
         page = model.new_page(name.strip() or "Page")
-        for k in ("theme", "bg_pattern", "bg_image", "bg_color", "text_color", "link_color", "vlink_color",
-                  "heading_color", "font", "effect", "width"):
+        for k in ("theme", "bg_pattern", "bg_image", "bg_mode", "bg_fixed", "bg_color", "text_color", "link_color",
+                  "vlink_color", "heading_color", "font", "effect", "width"):
             page[k] = cur[k]
         # bring along any nav bars so the new page is linked up straight away
         for el in cur["elements"]:
@@ -2170,8 +2186,8 @@ class App(tk.Tk):
         self.push_undo()
         cur = self.page
         for p in self.project["pages"]:
-            for k in ("theme", "bg_pattern", "bg_image", "bg_color", "text_color", "link_color", "vlink_color",
-                      "heading_color", "font", "effect"):
+            for k in ("theme", "bg_pattern", "bg_image", "bg_mode", "bg_fixed", "bg_color", "text_color",
+                      "link_color", "vlink_color", "heading_color", "font", "effect"):
                 p[k] = cur[k]
         self.mark_dirty()
         self.hint("All pages now share this page's look.")
@@ -2305,6 +2321,25 @@ class App(tk.Tk):
 
         elif kind == "link":
             self._link_row(cell, target, key, val)
+
+        elif kind == "bgmode":
+            cur = val or "tile"
+            grid = tk.Frame(cell, bg=GRAY)
+            grid.pack(anchor="w")
+            for i, (mode, label, _css) in enumerate(model.BG_MODES):
+                ph = ImageTk.PhotoImage(art.bg_mode_icon(mode))
+                self._prop_imgs.append(ph)
+                on = mode == cur
+                b = tk.Button(grid, image=ph, text=label, compound="top", font=("DejaVu Sans", 7),
+                              relief="sunken" if on else "raised", bd=2, bg=NAVY if on else GRAY,
+                              fg=WHITE if on else "#000000", activebackground="#d4d0c8", highlightthickness=0,
+                              padx=1, pady=1, width=44,
+                              command=lambda m=mode: self.set_prop(target, "bg_mode", m, rebuild=True))
+                b.grid(row=i // 4, column=i % 4, padx=1, pady=1)
+                Tooltip(b, model.BG_MODE_HINTS[mode])
+            if not (target.get("bg_image") or target.get("bg_pattern") not in (None, "", "none")):
+                tk.Label(cell, text="(choose a background picture first)", bg=GRAY, fg="#606060",
+                         font=("DejaVu Sans", 8)).pack(anchor="w")
 
         elif kind in ("clipart", "badge", "background"):
             if kind == "clipart":
@@ -2884,6 +2919,11 @@ LAYERS (bottom right)
   * The eye hides a layer (hidden layers are left out of your web site too).
   * The padlock locks a layer so you can't move it by accident.
   * Double-click a layer to give it a name.
+
+BACKGROUNDS
+  * Drop a background onto the page, then pick its Layout in Page Settings (right):
+    Tile, Stretch, Fill, Fit, Center, Tile across or Tile down.
+  * Tick "Stays still when scrolling" for the classic fixed-background effect.
 
 MY LIBRARY
   * Library > Add Folder... (or the "+ Add a folder" buttons at the bottom of the Clip Art and

@@ -183,11 +183,33 @@ TOOLBOX_ORDER = ["heading", "text", "image", "clipart", "link", "marquee", "blin
 GEOMETRY_SCHEMA = [("x", "int", "X", (-2000, 5000)), ("y", "int", "Y", (-2000, 20000)),
                    ("w", "int", "Width", (4, 5000)), ("h", "int", "Height", (4, 20000))]
 
+# How the page background picture is laid out: (key, button label, CSS)
+BG_MODES = [
+    ("tile", "Tile", "background-repeat:repeat;"),
+    ("stretch", "Stretch", "background-repeat:no-repeat;background-size:100% 100%;"),
+    ("fill", "Fill", "background-repeat:no-repeat;background-size:cover;background-position:center center;"),
+    ("fit", "Fit", "background-repeat:no-repeat;background-size:contain;background-position:center center;"),
+    ("center", "Center", "background-repeat:no-repeat;background-position:center center;"),
+    ("tile-x", "Tile across", "background-repeat:repeat-x;background-position:left top;"),
+    ("tile-y", "Tile down", "background-repeat:repeat-y;background-position:left top;"),
+]
+BG_MODE_HINTS = {
+    "tile": "Repeat the picture to cover the page (classic 90s wallpaper)",
+    "stretch": "Stretch one copy over the whole page (may squash the picture)",
+    "fill": "Cover the whole page, keeping the picture's shape (edges may be cut off)",
+    "fit": "Show the whole picture as big as it fits; the background colour fills the rest",
+    "center": "One copy in the middle of the page",
+    "tile-x": "Repeat in a row along the top of the page",
+    "tile-y": "Repeat in a column down the left side (great for sidebar strips)",
+}
+
 PAGE_SCHEMA = [
     ("title", "text", "Page title", None),
     ("theme", "theme", "Theme", None),
     ("bg_pattern", "background", "Background", None),
-    ("bg_image", "image", "Custom tile", None),
+    ("bg_image", "image", "Own picture", None),
+    ("bg_mode", "bgmode", "Layout", None),
+    ("bg_fixed", "bool", "Stays still when scrolling", None),
     ("bg_color", "color", "Back colour", None),
     ("text_color", "color", "Text colour", None),
     ("heading_color", "color", "Heading colour", None),
@@ -231,8 +253,8 @@ def renew(el):
 
 
 def new_page(title="Home", theme="Outer Space"):
-    page = dict(id=uid(), title=title, theme=theme, bg_image="", effect="none", width="800", height=900,
-                elements=[])
+    page = dict(id=uid(), title=title, theme=theme, bg_image="", bg_mode="tile", bg_fixed=False, effect="none",
+                width="800", height=900, elements=[])
     page.update(THEMES[theme])
     return page
 
@@ -241,6 +263,7 @@ def apply_theme(page, theme):
     page["theme"] = theme
     page.update(THEMES[theme])
     page["bg_image"] = ""
+    page["bg_mode"] = "tile"  # theme patterns are tiles
 
 
 def new_project(sample=True):

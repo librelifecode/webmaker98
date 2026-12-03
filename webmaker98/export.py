@@ -372,6 +372,10 @@ class Exporter:
         if tile:
             bg_attr = f' background="{esc(tile)}"'
             bg_css += f"background-image:url('{tile}');"
+            bg_css += dict((k, css) for k, _, css in model.BG_MODES).get(page.get("bg_mode", "tile"),
+                                                                       "background-repeat:repeat;")
+            if page.get("bg_fixed"):
+                bg_css += "background-attachment:fixed;"
         fam = model.FONT_STACKS.get(page["font"], "serif")
         self.live_counters = False
         body = []
@@ -395,6 +399,7 @@ class Exporter:
 <meta name="viewport" content="width={width + 20}">
 <title>{esc(page['title'])}</title>
 <style type="text/css">{CSS}
+html {{ min-height:100%; }}
 body {{ {bg_css} color:{page['text_color']}; font-family:{fam}; }}
 a {{ color:{page['link_color']}; }} a:visited {{ color:{page['vlink_color']}; }}
 </style>
