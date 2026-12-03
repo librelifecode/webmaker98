@@ -209,7 +209,7 @@ PAGE_SCHEMA = [
     ("bg_pattern", "background", "Background", None),
     ("bg_image", "image", "Own picture", None),
     ("bg_mode", "bgmode", "Layout", None),
-    ("bg_fixed", "bool", "Stays still when scrolling", None),
+    ("bg_fixed", "bool", "Fixed background", None),
     ("bg_color", "color", "Back colour", None),
     ("text_color", "color", "Text colour", None),
     ("heading_color", "color", "Heading colour", None),

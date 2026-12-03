@@ -2312,7 +2312,7 @@ class App(tk.Tk):
             top = tk.Frame(cell, bg=GRAY)
             top.pack(fill="x")
             tk.Label(top, text=os.path.basename(val) if val else "(none)", bg=WHITE, relief="sunken", bd=2,
-                     anchor="w", width=14).pack(side="left", fill="x", expand=True)
+                     anchor="w", width=7).pack(side="left", fill="x", expand=True)
             bevel_button(top, "Browse...", lambda: self.choose_file(target, key, kind)).pack(side="left", padx=2)
             bevel_button(top, "x", lambda: self.set_prop(target, key, "", rebuild=True), tip="Remove").pack(
                 side="left")
@@ -2335,7 +2335,7 @@ class App(tk.Tk):
                               fg=WHITE if on else "#000000", activebackground="#d4d0c8", highlightthickness=0,
                               padx=1, pady=1, width=44,
                               command=lambda m=mode: self.set_prop(target, "bg_mode", m, rebuild=True))
-                b.grid(row=i // 4, column=i % 4, padx=1, pady=1)
+                b.grid(row=i // 3, column=i % 3, padx=1, pady=1)
                 Tooltip(b, model.BG_MODE_HINTS[mode])
             if not (target.get("bg_image") or target.get("bg_pattern") not in (None, "", "none")):
                 tk.Label(cell, text="(choose a background picture first)", bg=GRAY, fg="#606060",
@@ -2344,7 +2344,7 @@ class App(tk.Tk):
         elif kind in ("clipart", "badge", "background"):
             if kind == "clipart":
                 items = [(k, art.clipart(k)[0][0], v[0]) for k, v in art.CLIPART.items()]
-                cols, size = 4, (40, 40)
+                cols, size = 3, (40, 40)
             elif kind == "badge":
                 items = [(k, art.badge_image(k), f"{v[0].title()} {v[1]}") for k, v in art.BADGES.items()]
                 cols, size = 2, (88, 31)
@@ -2358,7 +2358,7 @@ class App(tk.Tk):
                             for y in range(0, 30, tile.height):
                                 img.paste(tile, (x, y))
                     items.append((k, img, lbl))
-                cols, size = 4, (40, 30)
+                cols, size = 3, (40, 30)
             self._image_grid(cell, items, val, cols, size, lambda k: self._pick_art(target, key, kind, k))
 
     def _image_grid(self, parent, items, current, cols, size, on_pick):
@@ -2923,7 +2923,7 @@ LAYERS (bottom right)
 BACKGROUNDS
   * Drop a background onto the page, then pick its Layout in Page Settings (right):
     Tile, Stretch, Fill, Fit, Center, Tile across or Tile down.
-  * Tick "Stays still when scrolling" for the classic fixed-background effect.
+  * Tick "Fixed background" so the background stays still while the page scrolls.
 
 MY LIBRARY
   * Library > Add Folder... (or the "+ Add a folder" buttons at the bottom of the Clip Art and
