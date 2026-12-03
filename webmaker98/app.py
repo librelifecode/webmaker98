@@ -1,0 +1,2917 @@
+"""WebMaker 98 - the drag-and-drop editor window."""
+import copy
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import queue
+import threading
+import tkinter as tk
+import webbrowser
+from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
+from tkinter import font as tkfont
+
+from PIL import Image, ImageSequence, ImageTk
+
+from . import art, export, model, online
+
+APP = "WebMaker 98"
+EXT = ".wm98"
+GRAY, DARK, DARKER, WHITE, NAVY = "#c0c0c0", "#808080", "#404040", "#ffffff", "#000080"
+PAD = 40          # gap around the page on the canvas
+GRID = 8
+HANDLE = 7
+UI_FONT = ("DejaVu Sans", 9)
+UI_BOLD = ("DejaVu Sans", 9, "bold")
+CONFIG_DIR = os.path.join(os.path.expanduser("~"), ".config", "webmaker98")
+CACHE_DIR = os.path.join(os.path.expanduser("~"), ".cache", "webmaker98")
+
+TK_FONT_FALLBACK = {
+    "Comic Sans MS": ["Comic Sans MS", "Comic Neue", "Comic Relief", "Purisa", "DejaVu Sans"],
+    "Times New Roman": ["Times New Roman", "Liberation Serif", "DejaVu Serif", "Times"],
+    "Arial": ["Arial", "Liberation Sans", "DejaVu Sans", "Helvetica"],
+    "Arial Black": ["Arial Black", "Liberation Sans", "DejaVu Sans"],
+    "Courier New": ["Courier New", "Liberation Mono", "DejaVu Sans Mono", "Courier"],
+    "Impact": ["Impact", "Anton", "DejaVu Sans Condensed", "DejaVu Sans"],
+    "Verdana": ["Verdana", "DejaVu Sans", "Liberation Sans"],
+    "Georgia": ["Georgia", "DejaVu Serif", "Liberation Serif"],
+    "Trebuchet MS": ["Trebuchet MS", "DejaVu Sans", "Liberation Sans"],
+}
+ZOOMS = [0.25, 0.33, 0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0]
+IMAGE_EXTS = (".png", ".gif", ".jpg", ".jpeg", ".bmp", ".webp")
+RAINBOW = ["#ff0000", "#ff8000", "#ffff00", "#00ff00", "#00ffff", "#0080ff", "#8000ff", "#ff00ff"]
+
+
+# ===================================================================== dialogs
+def _zenity(args):
+    if not shutil.which("zenity"):
+        return False, None
+    try:
+        r = subprocess.run(["zenity"] + args, capture_output=True, text=True)
+    except OSError:
+        return False, None
+    return True, (r.stdout.strip() or None) if r.returncode == 0 else None
+
+
+def ask_open(parent, title, label, patterns, initialdir=None):
+    args = ["--file-selection", f"--title={title}", f"--file-filter={label} | {' '.join(patterns)}",
+            "--file-filter=All files | *"]
+    if initialdir:
+        args.append(f"--filename={initialdir.rstrip('/')}/")
+    ok, res = _zenity(args)
+    if ok:
+        return res
+    return filedialog.askopenfilename(parent=parent, title=title, initialdir=initialdir,
+                                      filetypes=[(label, " ".join(patterns)), ("All files", "*")]) or None
+
+
+def ask_save(parent, title, default_name, ext, initialdir=None):
+    start = os.path.join(initialdir or os.path.expanduser("~"), default_name)
+    ok, res = _zenity(["--file-selection", "--save", "--confirm-overwrite", f"--title={title}",
+                       f"--filename={start}", f"--file-filter=WebMaker projects | *{ext}"])
+    if not ok:
+        res = filedialog.asksaveasfilename(parent=parent, title=title, initialdir=initialdir,
+                                           initialfile=default_name, defaultextension=ext,
+                                           filetypes=[("WebMaker projects", "*" + ext)]) or None
+    if res and not res.endswith(ext):
+        res += ext
+    return res
+
+
+def ask_dir(parent, title, initialdir=None):
+    args = ["--file-selection", "--directory", f"--title={title}"]
+    if initialdir:
+        args.append(f"--filename={initialdir.rstrip('/')}/")
+    ok, res = _zenity(args)
+    if ok:
+        return res
+    return filedialog.askdirectory(parent=parent, title=title, initialdir=initialdir) or None
+
+
+# ===================================================================== widgets
+class Tooltip:
+    def __init__(self, widget, text):
+        self.widget, self.text, self.tip, self.job = widget, text, None, None
+        widget.bind("<Enter>", self._schedule, add="+")
+        widget.bind("<Leave>", self.hide, add="+")
+        widget.bind("<ButtonPress>", self.hide, add="+")
+
+    def _schedule(self, _e=None):
+        self.job = self.widget.after(650, self.show)
+
+    def show(self):
+        if self.tip:
+            return
+        x = self.widget.winfo_rootx() + 20
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 2
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.overrideredirect(True)
+        self.tip.geometry(f"+{x}+{y}")
+        tk.Label(self.tip, text=self.text, bg="#ffffe1", relief="solid", bd=1, font=UI_FONT,
+                 padx=4, pady=2).pack()
+
+    def hide(self, _e=None):
+        if self.job:
+            self.widget.after_cancel(self.job)
+            self.job = None
+        if self.tip:
+            self.tip.destroy()
+            self.tip = None
+
+
+class ScrollFrame(tk.Frame):
+    """A vertically scrolling frame (mouse wheel works while hovered)."""
+
+    def __init__(self, master, width=None):
+        super().__init__(master, bg=GRAY)
+        self.canvas = tk.Canvas(self, bg=GRAY, highlightthickness=0, width=width or 10)
+        self.vsb = tk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.inner = tk.Frame(self.canvas, bg=GRAY)
+        self._win = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
+        self.canvas.configure(yscrollcommand=self.vsb.set)
+        self.vsb.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.inner.bind("<Configure>", lambda e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win, width=e.width))
+        self.bind("<Enter>", self._on_enter)
+        self.bind("<Leave>", self._on_leave)
+
+    def _on_enter(self, _e):
+        self.bind_all("<Button-4>", lambda e: self._scroll(-2))
+        self.bind_all("<Button-5>", lambda e: self._scroll(2))
+        self.bind_all("<MouseWheel>", lambda e: self._scroll(-1 if e.delta > 0 else 1))
+
+    def _on_leave(self, _e):
+        w = self.winfo_containing(*self.winfo_pointerxy())
+        if w is not None and str(w).startswith(str(self)):
+            return
+        self.unbind_all("<Button-4>")
+        self.unbind_all("<Button-5>")
+        self.unbind_all("<MouseWheel>")
+
+    def _scroll(self, n):
+        if self.inner.winfo_height() > self.canvas.winfo_height():
+            self.canvas.yview_scroll(n, "units")
+
+    def top(self):
+        self.canvas.yview_moveto(0)
+
+
+def title_bar(parent, text):
+    f = tk.Frame(parent, bg=NAVY)
+    tk.Label(f, text=" " + text, bg=NAVY, fg=WHITE, font=UI_BOLD, anchor="w").pack(side="left", fill="x",
+                                                                                     expand=True, pady=1)
+    return f
+
+
+def bevel_button(parent, text, command, image=None, width=None, tip=None):
+    b = tk.Button(parent, text=text, command=command, image=image, compound="left" if image else None,
+                  bg=GRAY, activebackground="#d4d0c8", relief="raised", bd=2, font=UI_FONT, padx=6, pady=1,
+                  highlightthickness=0)
+    if width:
+        b.configure(width=width)
+    if tip:
+        Tooltip(b, tip)
+    return b
+
+
+# ===================================================================== app
+class App(tk.Tk):
+    def __init__(self, path=None):
+        super().__init__(className="WebMaker98")
+        self.title(APP)
+        self.geometry("1440x880")
+        self.minsize(1000, 600)
+        self.configure(bg=GRAY)
+        self.option_add("*Font", UI_FONT)
+        self.option_add("*Background", GRAY)
+        self.option_add("*selectBackground", NAVY)
+        self.option_add("*selectForeground", WHITE)
+        self._style()
+
+        self.project = model.new_project()
+        self.page_idx = 0
+        self.selected = None
+        self.path = None
+        self.dirty = False
+        self.undo_stack, self.redo_stack = [], []
+        self._undo_key, self._undo_time = None, 0
+        self.clipboard = None
+        self.snap = tk.BooleanVar(value=True)
+        self.show_grid = tk.BooleanVar(value=False)
+        self._photos = {}        # cache: key -> PhotoImage / list of PhotoImage
+        self._keep = []          # references for the current canvas drawing
+        self._fonts = {}
+        self._anims = {}         # element id -> callable(t_ms)
+        self._drag = None        # toolbox drag state
+        self._act = None         # canvas move/resize state
+        self._loading = False
+        self._t0 = time.time()
+        self.recent_dir = os.path.expanduser("~")
+        self._load_settings()
+        self._families = set(tkfont.families(self))
+        self._gallery = None
+        self.zoom = 1.0
+        self._layer_rows = []
+        self._layer_drag = None
+        self._thumb_jobs = queue.Queue()
+        self._thumb_done = queue.Queue()
+        for _ in range(2):
+            threading.Thread(target=self._thumb_worker, daemon=True).start()
+        self._select_all_bindings()
+
+        icon = ImageTk.PhotoImage(art.clipart("globe")[0][0])
+        self.iconphoto(True, icon)
+        self._keep_icon = icon
+
+        self._build_menu()
+        self._build_toolbar()
+        self._build_body()
+        self._build_status()
+        self._bind_keys()
+
+        if path:
+            self.open_path(path)
+        self.refresh_all()
+        self.after(60, self._animate)
+        self.protocol("WM_DELETE_WINDOW", self.quit_app)
+
+    # ------------------------------------------------------------ setup
+    def _style(self):
+        st = ttk.Style(self)
+        st.theme_use("clam")
+        st.configure(".", background=GRAY, font=UI_FONT)
+        st.configure("TCombobox", fieldbackground=WHITE, background=GRAY, arrowcolor="#000000")
+        st.map("TCombobox", fieldbackground=[("readonly", WHITE)], selectbackground=[("readonly", WHITE)],
+               selectforeground=[("readonly", "#000000")])
+        st.configure("TNotebook", background=GRAY, borderwidth=1)
+        st.configure("TNotebook.Tab", background="#b0b0b0", padding=(5, 3))
+        st.map("TNotebook.Tab", background=[("selected", GRAY)])
+        self.option_add("*TCombobox*Listbox.background", WHITE)
+        self.option_add("*TCombobox*Listbox.selectBackground", NAVY)
+
+    def _select_all_bindings(self):
+        def text_all(e):
+            e.widget.tag_add("sel", "1.0", "end-1c")
+            e.widget.mark_set("insert", "end-1c")
+            e.widget.see("insert")
+            return "break"
+
+        def entry_all(e):
+            try:
+                e.widget.selection_range(0, "end")
+                e.widget.icursor("end")
+            except tk.TclError:
+                pass
+            return "break"
+        for key in ("<Control-a>", "<Control-A>"):
+            self.bind_class("Text", key, text_all)
+            for cls in ("Entry", "Spinbox", "TEntry", "TCombobox"):
+                self.bind_class(cls, key, entry_all)
+
+    def _load_settings(self):
+        self.library = []
+        try:
+            with open(os.path.join(CONFIG_DIR, "settings.json")) as fh:
+                s = json.load(fh)
+            self.recent_dir = s.get("recent_dir", self.recent_dir)
+            self.snap.set(s.get("snap", True))
+            self.library = [d for d in s.get("library", []) if isinstance(d, dict) and d.get("path")]
+        except (OSError, ValueError):
+            pass
+
+    def _save_settings(self):
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            with open(os.path.join(CONFIG_DIR, "settings.json"), "w") as fh:
+                json.dump(dict(recent_dir=self.recent_dir, snap=self.snap.get(), library=self.library), fh,
+                          indent=1)
+        except OSError:
+            pass
+
+    def _build_menu(self):
+        mb = tk.Menu(self, bg=GRAY, relief="flat", activebackground=NAVY, activeforeground=WHITE)
+        kw = dict(tearoff=0, bg=GRAY, activebackground=NAVY, activeforeground=WHITE)
+
+        m = tk.Menu(mb, **kw)
+        m.add_command(label="New Site", accelerator="Ctrl+N", command=self.new_site)
+        m.add_command(label="New Site from Example", command=lambda: self.new_site(sample=True))
+        m.add_command(label="Open...", accelerator="Ctrl+O", command=self.open_site)
+        m.add_separator()
+        m.add_command(label="Save", accelerator="Ctrl+S", command=self.save)
+        m.add_command(label="Save As...", accelerator="Ctrl+Shift+S", command=self.save_as)
+        m.add_separator()
+        m.add_command(label="Search GifCities for GIFs...", command=lambda: self.open_gallery("gif"))
+        m.add_command(label="Texture Station Backgrounds...", command=lambda: self.open_gallery("tex"))
+        m.add_separator()
+        m.add_command(label="Preview in Browser", accelerator="F5", command=self.preview)
+        m.add_command(label="Export Web Site...", accelerator="Ctrl+E", command=self.export)
+        m.add_separator()
+        m.add_command(label="Exit", accelerator="Ctrl+Q", command=self.quit_app)
+        mb.add_cascade(label="File", menu=m, underline=0)
+
+        m = tk.Menu(mb, **kw)
+        m.add_command(label="Undo", accelerator="Ctrl+Z", command=self.undo)
+        m.add_command(label="Redo", accelerator="Ctrl+Y", command=self.redo)
+        m.add_separator()
+        m.add_command(label="Cut", accelerator="Ctrl+X", command=self.cut)
+        m.add_command(label="Copy", accelerator="Ctrl+C", command=self.copy)
+        m.add_command(label="Paste", accelerator="Ctrl+V", command=self.paste)
+        m.add_command(label="Duplicate", accelerator="Ctrl+D", command=self.duplicate)
+        m.add_command(label="Delete", accelerator="Del", command=self.delete_selected)
+        m.add_separator()
+        m.add_command(label="Bring to Front", accelerator="PgUp", command=lambda: self.restack("front"))
+        m.add_command(label="Send to Back", accelerator="PgDn", command=lambda: self.restack("back"))
+        m.add_command(label="Center Horizontally", command=self.center_selected)
+        m.add_separator()
+        m.add_checkbutton(label="Snap to Grid", variable=self.snap, command=self._save_settings)
+        m.add_checkbutton(label="Show Grid", variable=self.show_grid, command=self.redraw)
+        mb.add_cascade(label="Edit", menu=m, underline=0)
+
+        m = tk.Menu(mb, **kw)
+        m.add_command(label="Add Page", command=self.add_page)
+        m.add_command(label="Duplicate Page", command=self.duplicate_page)
+        m.add_command(label="Rename Page", command=self.rename_page)
+        m.add_command(label="Delete Page", command=self.delete_page)
+        m.add_separator()
+        m.add_command(label="Move Page Up", command=lambda: self.move_page(-1))
+        m.add_command(label="Move Page Down", command=lambda: self.move_page(1))
+        m.add_separator()
+        m.add_command(label="Page Settings", command=self.select_none)
+        mb.add_cascade(label="Page", menu=m, underline=0)
+
+        m = tk.Menu(mb, **kw)
+        for name in model.THEMES:
+            m.add_command(label=name, command=lambda n=name: self.set_theme(n))
+        m.add_separator()
+        m.add_command(label="Apply Current Theme to All Pages", command=self.theme_all_pages)
+        mb.add_cascade(label="Themes", menu=m, underline=0)
+
+        m = tk.Menu(mb, **kw)
+        m.add_command(label="Zoom In", accelerator="Ctrl++", command=lambda: self.zoom_step(1))
+        m.add_command(label="Zoom Out", accelerator="Ctrl+-", command=lambda: self.zoom_step(-1))
+        m.add_command(label="Actual Size (100%)", accelerator="Ctrl+0", command=lambda: self.set_zoom(1.0))
+        m.add_command(label="Fit Page Width", command=self.zoom_fit)
+        m.add_separator()
+        m.add_checkbutton(label="Show Grid", variable=self.show_grid, command=self.redraw)
+        mb.add_cascade(label="View", menu=m, underline=0)
+
+        self.library_menu = tk.Menu(mb, postcommand=self._fill_library_menu, **kw)
+        mb.add_cascade(label="Library", menu=self.library_menu, underline=0)
+
+        m = tk.Menu(mb, **kw)
+        m.add_command(label="How to Use", accelerator="F1", command=self.show_help)
+        m.add_command(label="About WebMaker 98", command=self.show_about)
+        mb.add_cascade(label="Help", menu=m, underline=0)
+        self.config(menu=mb)
+
+    def _build_toolbar(self):
+        tb = tk.Frame(self, bg=GRAY, bd=1, relief="raised")
+        tb.pack(side="top", fill="x")
+        buttons = [
+            ("New", self.new_site, "Start a new web site"),
+            ("Open", self.open_site, "Open a saved site"),
+            ("Save", self.save, "Save your site"),
+            None,
+            ("Undo", self.undo, "Undo (Ctrl+Z)"),
+            ("Redo", self.redo, "Redo (Ctrl+Y)"),
+            None,
+            ("Duplicate", self.duplicate, "Copy the selected item (Ctrl+D)"),
+            ("Delete", self.delete_selected, "Delete the selected item (Del)"),
+            ("To Front", lambda: self.restack("front"), "Bring to front"),
+            ("To Back", lambda: self.restack("back"), "Send to back"),
+            None,
+            ("Find GIFs", lambda: self.open_gallery("gif"), "Search millions of old GeoCities GIFs (GifCities)"),
+            ("Textures", lambda: self.open_gallery("tex"), "Classic tiling backgrounds from Texture Station"),
+            None,
+            ("Preview", self.preview, "See your site in a real web browser (F5)"),
+            ("Export Site", self.export, "Save your finished site as web pages you can upload (Ctrl+E)"),
+        ]
+        for b in buttons:
+            if b is None:
+                tk.Frame(tb, width=2, bd=1, relief="sunken", height=22).pack(side="left", padx=4, pady=3)
+                continue
+            bevel_button(tb, b[0], b[1], tip=b[2]).pack(side="left", padx=1, pady=3)
+        tk.Checkbutton(tb, text="Snap to grid", variable=self.snap, bg=GRAY, activebackground=GRAY,
+                       command=self._save_settings).pack(side="left", padx=(12, 0))
+        tk.Checkbutton(tb, text="Show grid", variable=self.show_grid, bg=GRAY, activebackground=GRAY,
+                       command=self.redraw).pack(side="left")
+        tk.Label(tb, text="Zoom:", bg=GRAY).pack(side="left", padx=(12, 2))
+        bevel_button(tb, "-", lambda: self.zoom_step(-1), tip="Zoom out (Ctrl+-, or Ctrl+mouse wheel)").pack(
+            side="left")
+        self.zoom_label = tk.Label(tb, text="100%", bg=WHITE, relief="sunken", bd=1, width=5, cursor="hand2")
+        self.zoom_label.pack(side="left", padx=1)
+        self.zoom_label.bind("<Button-1>", lambda e: self.set_zoom(1.0))
+        Tooltip(self.zoom_label, "Click for 100%")
+        bevel_button(tb, "+", lambda: self.zoom_step(1), tip="Zoom in (Ctrl++, or Ctrl+mouse wheel)").pack(
+            side="left")
+        tk.Label(tb, text="Theme:", bg=GRAY).pack(side="left", padx=(16, 2))
+        self.theme_var = tk.StringVar()
+        cb = ttk.Combobox(tb, textvariable=self.theme_var, values=list(model.THEMES), state="readonly",
+                          width=18)
+        cb.pack(side="left")
+        cb.bind("<<ComboboxSelected>>", lambda e: self.set_theme(self.theme_var.get()))
+
+    def _build_body(self):
+        body = tk.Frame(self, bg=GRAY)
+        body.pack(side="top", fill="both", expand=True)
+
+        # ---- left: toolbox + pages
+        left = tk.Frame(body, bg=GRAY, width=250, bd=2, relief="groove")
+        left.pack(side="left", fill="y", padx=(3, 0), pady=3)
+        left.pack_propagate(False)
+        title_bar(left, "Toolbox  -  drag onto your page").pack(fill="x")
+        nb = ttk.Notebook(left)
+        nb.pack(fill="both", expand=True, pady=(2, 0))
+        self._tile_imgs = []
+        self._build_toolbox_elements(nb)
+        self._build_toolbox_clipart(nb)
+        self._build_toolbox_backgrounds(nb)
+
+        pages = tk.Frame(left, bg=GRAY)
+        pages.pack(fill="x", side="bottom")
+        title_bar(pages, "Pages").pack(fill="x", pady=(4, 0))
+        self.page_list = tk.Listbox(pages, height=6, bg=WHITE, relief="sunken", bd=2, activestyle="none",
+                                    exportselection=False, highlightthickness=0)
+        self.page_list.pack(fill="x", padx=2, pady=2)
+        self.page_list.bind("<<ListboxSelect>>", self._on_page_pick)
+        self.page_list.bind("<Double-Button-1>", lambda e: self.rename_page())
+        row = tk.Frame(pages, bg=GRAY)
+        row.pack(fill="x", padx=2, pady=(0, 3))
+        for txt, cmd, tip in [("+ Add", self.add_page, "Add a new page"),
+                              ("Rename", self.rename_page, "Rename this page"),
+                              ("Delete", self.delete_page, "Delete this page"),
+                              ("▲", lambda: self.move_page(-1), "Move up"),
+                              ("▼", lambda: self.move_page(1), "Move down")]:
+            bevel_button(row, txt, cmd, tip=tip).pack(side="left", padx=1)
+
+        # ---- right: properties
+        right = tk.Frame(body, bg=GRAY, width=312, bd=2, relief="groove")
+        right.pack(side="right", fill="y", padx=(0, 3), pady=3)
+        right.pack_propagate(False)
+        self._build_layers(right)
+        self.props_title = title_bar(right, "Properties")
+        self.props_title.pack(fill="x")
+        self.props = ScrollFrame(right)
+        self.props.pack(fill="both", expand=True)
+
+        # ---- centre: the page canvas
+        mid = tk.Frame(body, bg=GRAY, bd=2, relief="sunken")
+        mid.pack(side="left", fill="both", expand=True, padx=3, pady=3)
+        self.canvas = tk.Canvas(mid, bg="#008080", highlightthickness=0, xscrollincrement=1,
+                                yscrollincrement=1, cursor="arrow")
+        vsb = tk.Scrollbar(mid, orient="vertical", command=self.canvas.yview)
+        hsb = tk.Scrollbar(mid, orient="horizontal", command=self.canvas.xview)
+        self.canvas.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        vsb.pack(side="right", fill="y")
+        hsb.pack(side="bottom", fill="x")
+        self.canvas.pack(fill="both", expand=True)
+        c = self.canvas
+        c.bind("<ButtonPress-1>", self._on_press)
+        c.bind("<B1-Motion>", self._on_motion)
+        c.bind("<ButtonRelease-1>", self._on_release)
+        c.bind("<Double-Button-1>", self._on_double)
+        c.bind("<Motion>", self._on_hover)
+        c.bind("<ButtonPress-3>", self._on_context)
+        c.bind("<Button-4>", lambda e: self._wheel(e, -40))
+        c.bind("<Button-5>", lambda e: self._wheel(e, 40))
+        c.bind("<Control-Button-4>", lambda e: self.zoom_step(1, e.x, e.y))
+        c.bind("<Control-Button-5>", lambda e: self.zoom_step(-1, e.x, e.y))
+        c.bind("<Control-MouseWheel>", lambda e: self.zoom_step(1 if e.delta > 0 else -1, e.x, e.y))
+        c.bind("<MouseWheel>", lambda e: self._wheel(e, -40 if e.delta > 0 else 40))
+        c.bind("<Configure>", self._on_canvas_configure)
+        self._last_origin = None
+
+    def _build_status(self):
+        sb = tk.Frame(self, bg=GRAY)
+        sb.pack(side="bottom", fill="x")
+        self.status = tk.Label(sb, text="", bg=GRAY, anchor="w", relief="sunken", bd=1)
+        self.status.pack(side="left", fill="x", expand=True, padx=2, pady=2)
+        self.coords = tk.Label(sb, text="", bg=GRAY, width=22, relief="sunken", bd=1)
+        self.coords.pack(side="right", padx=2, pady=2)
+        self.hint("Drag things from the Toolbox onto your page. Click an item to change it.")
+
+    def hint(self, text):
+        self.status.configure(text=" " + text)
+
+    # ------------------------------------------------------------ toolbox
+    def _tile(self, parent, row, col, pil_img, text, payload, tip):
+        photo = ImageTk.PhotoImage(pil_img)
+        self._tile_imgs.append(photo)
+        t = tk.Label(parent, image=photo, text=text, compound="top", bg=GRAY, relief="raised", bd=2,
+                     width=92, height=58, font=("DejaVu Sans", 8), cursor="hand2", wraplength=92)
+        t.grid(row=row, column=col, padx=2, pady=2, sticky="nsew")
+        t._photo = photo
+        t.bind("<ButtonPress-1>", lambda e: self._drag_start(e, payload, t))
+        t.bind("<B1-Motion>", self._drag_motion)
+        t.bind("<ButtonRelease-1>", self._drag_end)
+        t.bind("<Enter>", lambda e: t.configure(bg="#d4d0c8"), add="+")
+        t.bind("<Leave>", lambda e: t.configure(bg=GRAY), add="+")
+        Tooltip(t, tip)
+        return t
+
+    def _build_toolbox_elements(self, nb):
+        sf = ScrollFrame(nb)
+        nb.add(sf, text="Elements")
+        for i, kind in enumerate(model.TOOLBOX_ORDER):
+            spec = model.ELEMENTS[kind]
+            self._tile(sf.inner, i // 2, i % 2, art.tool_icon(kind), spec["label"], ("element", kind),
+                       spec["hint"] + "\n(drag onto the page, or click to add)")
+        sf.inner.columnconfigure(0, weight=1)
+        sf.inner.columnconfigure(1, weight=1)
+
+    def _build_toolbox_clipart(self, nb):
+        self._clip_sf = sf = ScrollFrame(nb)
+        nb.add(sf, text="Clip Art")
+        self._fill_clipart_tab()
+
+    def _fill_clipart_tab(self):
+        sf = self._clip_sf
+        for w in sf.inner.winfo_children():
+            w.destroy()
+        bevel_button(sf.inner, "Search GifCities for more GIFs...", lambda: self.open_gallery("gif")).grid(
+            row=0, column=0, columnspan=2, sticky="ew", padx=2, pady=4)
+        i = 2
+        for name, (label, size) in art.CLIPART.items():
+            img = art.clipart(name)[0][0].copy()
+            img.thumbnail((40, 32))
+            self._tile(sf.inner, i // 2, i % 2, img, label, ("clipart", name), label + " (animated)")
+            i += 1
+        tk.Label(sf.inner, text="88x31 Badges", bg=NAVY, fg=WHITE, font=UI_BOLD).grid(
+            row=i // 2 + 1, column=0, columnspan=2, sticky="ew", pady=(6, 2))
+        i = (i // 2 + 2) * 2
+        for preset, info in art.BADGES.items():
+            self._tile(sf.inner, i // 2, i % 2, art.badge_image(preset), "", ("badge", preset),
+                       f"{info[0].title()} {info[1]}")
+            i += 1
+        self._library_sections(sf, i, "pictures")
+        sf.inner.columnconfigure(0, weight=1)
+        sf.inner.columnconfigure(1, weight=1)
+
+    def _build_toolbox_backgrounds(self, nb):
+        self._bg_sf = sf = ScrollFrame(nb)
+        nb.add(sf, text="Backgrounds")
+        self._fill_backgrounds_tab()
+
+    def _fill_backgrounds_tab(self):
+        sf = self._bg_sf
+        for w in sf.inner.winfo_children():
+            w.destroy()
+        tk.Label(sf.inner, text="Drag a pattern onto the page\n(or click it)", bg=GRAY).grid(
+            row=0, column=0, columnspan=2, pady=4)
+        bevel_button(sf.inner, "More from Texture Station...", lambda: self.open_gallery("tex")).grid(
+            row=1, column=0, columnspan=2, sticky="ew", padx=2, pady=(0, 4))
+        i = 4
+        for name, label in art.BACKGROUNDS.items():
+            tile = art.background(name)
+            img = Image.new("RGB", (64, 40), "#ffffff")
+            if tile:
+                for x in range(0, 64, tile.width):
+                    for y in range(0, 40, tile.height):
+                        img.paste(tile, (x, y))
+            self._tile(sf.inner, i // 2, i % 2, img, label, ("bg", name), "Background: " + label)
+            i += 1
+        self._library_sections(sf, i, "backgrounds")
+        sf.inner.columnconfigure(0, weight=1)
+        sf.inner.columnconfigure(1, weight=1)
+
+    # ---- drag from toolbox
+    def _drag_start(self, e, payload, widget):
+        self._drag = dict(payload=payload, x=e.x_root, y=e.y_root, ghost=None, widget=widget)
+        widget.configure(relief="sunken")
+
+    def _drag_motion(self, e):
+        d = self._drag
+        if not d:
+            return
+        if not d["ghost"] and abs(e.x_root - d["x"]) + abs(e.y_root - d["y"]) > 5:
+            g = tk.Toplevel(self)
+            g.overrideredirect(True)
+            try:
+                g.attributes("-topmost", True)
+                g.attributes("-alpha", 0.85)
+            except tk.TclError:
+                pass
+            w = d["widget"]
+            tk.Label(g, image=w._photo, text=w.cget("text"), compound="top", bg="#ffffe1", relief="solid",
+                     bd=1, padx=4).pack()
+            d["ghost"] = g
+            self.configure(cursor="hand2")
+        if d["ghost"]:
+            d["ghost"].geometry(f"+{e.x_root + 12}+{e.y_root + 8}")
+            over = self.winfo_containing(e.x_root, e.y_root) is self.canvas
+            msg = "Let go to drop it here!"
+            if over and d["payload"][0] in ("webimg", "file"):
+                px, py = self.to_page(e.x_root - self.canvas.winfo_rootx(), e.y_root - self.canvas.winfo_rooty())
+                hit = self._hit(px, py)
+                if hit and hit["type"] == "image":
+                    msg = "Let go to swap this Picture for the GIF!"
+            self.hint(msg if over else "Drag onto the page...")
+
+    def _drag_end(self, e):
+        d, self._drag = self._drag, None
+        if not d:
+            return
+        d["widget"].configure(relief="raised")
+        self.configure(cursor="")
+        if d["ghost"]:
+            d["ghost"].destroy()
+            if self.winfo_containing(e.x_root, e.y_root) is not self.canvas:
+                self.hint("Drop cancelled - drop things onto the page area.")
+                return
+            cx, cy = self.to_page(e.x_root - self.canvas.winfo_rootx(), e.y_root - self.canvas.winfo_rooty())
+            self.drop(d["payload"], cx, cy)
+        elif not d["payload"][0].startswith("web"):  # simple click: add in the middle
+            self.drop_center(d["payload"])
+
+    def drop_center(self, payload):
+        c = self.canvas
+        cx, cy = self.to_page(c.winfo_width() / 2, c.winfo_height() / 3)
+        self.drop(payload, cx, cy)
+
+    def drop(self, payload, px, py):
+        kind, name = payload
+        if kind in ("webimg", "webbg"):
+            self.drop_web(kind, name, px, py)
+            return
+        if kind in ("file", "filebg"):
+            self.drop_file(kind, name, px, py)
+            return
+        if kind == "bg":
+            self.push_undo()
+            self.page["bg_pattern"] = name
+            self.page["bg_image"] = ""
+            self.page["theme"] = "(custom)"
+            self.mark_dirty()
+            self.redraw()
+            self.show_props()
+            self.hint(f"Background set to '{art.BACKGROUNDS[name]}'.")
+            return
+        if kind == "element":
+            el = model.new_element(name)
+        elif kind == "clipart":
+            el = model.new_element("clipart")
+            el["art"] = name
+            el["w"], el["h"] = art.CLIPART[name][1]
+        else:  # badge
+            el = model.new_element("badge")
+            el["preset"] = name
+        el["w"] = min(el["w"], int(self.page["width"]))
+        el["x"] = self._snap(px - el["w"] / 2)
+        el["y"] = self._snap(py - el["h"] / 2)
+        el["x"] = max(0, min(el["x"], int(self.page["width"]) - el["w"]))
+        el["y"] = max(0, el["y"])
+        self.push_undo()
+        self.page["elements"].append(el)
+        self._grow_page(el)
+        self.selected = el["id"]
+        self.mark_dirty()
+        self.redraw()
+        self.show_props()
+        self.canvas.focus_set()
+        self.hint(f"Added {model.ELEMENTS[el['type']]['label']}. Drag it around, or change it on the right.")
+
+    def drop_web(self, kind, url, px, py):
+        self.hint("Downloading...")
+        self.update_idletasks()
+        try:
+            path = online.keep(url, "gifs" if kind == "webimg" else "textures")
+        except Exception as ex:
+            messagebox.showerror(APP, f"Couldn't download that picture:\n{ex}", parent=self)
+            return
+        self.drop_file("file" if kind == "webimg" else "filebg", path, px, py)
+        self._refresh_library_tabs(quiet=True)
+
+    def drop_file(self, kind, path, px, py):
+        try:
+            with Image.open(path) as im:
+                w, h = im.size
+        except Exception as ex:
+            messagebox.showerror(APP, f"Couldn't open that picture:\n{ex}", parent=self)
+            return
+        self.push_undo()
+        if kind == "filebg":
+            self.page["bg_image"] = path
+            self.page["theme"] = "(custom)"
+            self.theme_var.set("(custom)")
+            self.mark_dirty()
+            self.redraw()
+            if not self.selected:
+                self.show_props()
+            self.hint(f"New background: {os.path.basename(path)}")
+            return
+        hit = self._hit(px, py)
+        if hit and hit["type"] == "image":
+            hit["src"] = path
+            el = hit
+            self.hint("Picture swapped.")
+        else:
+            el = model.new_element("image")
+            maxw = int(self.page["width"])
+            if w > maxw:
+                w, h = maxw, int(h * maxw / w)
+            el.update(src=path, w=max(4, w), h=max(4, h), alt="")
+            el["x"] = max(0, min(self._snap(px - el["w"] / 2), maxw - el["w"]))
+            el["y"] = max(0, self._snap(py - el["h"] / 2))
+            self.page["elements"].append(el)
+            self.hint(f"Added {os.path.basename(path)}. Resize it with the blue handles.")
+        self._grow_page(el)
+        self.selected = el["id"]
+        self.mark_dirty()
+        self.redraw()
+        self.show_props()
+
+    # ------------------------------------------------------------ layers panel
+    def _build_layers(self, parent):
+        f = tk.Frame(parent, bg=GRAY, height=250)
+        f.pack(side="bottom", fill="x")
+        f.pack_propagate(False)
+        title_bar(f, "Layers  -  top of the list is in front").pack(fill="x", pady=(4, 0))
+        bar = tk.Frame(f, bg=GRAY)
+        bar.pack(side="bottom", fill="x", pady=2)
+        for txt, cmd, tip in [("▲", lambda: self.restack("up"), "Bring forward"),
+                              ("▼", lambda: self.restack("down"), "Send backward"),
+                              ("Show/Hide", lambda: self.toggle_layer("hidden"),
+                               "Hidden items aren't drawn and are left out of the web site"),
+                              ("Lock", lambda: self.toggle_layer("locked"),
+                               "Locked items can't be clicked or moved on the page"),
+                              ("Rename", self.rename_layer, "Give this layer a name")]:
+            bevel_button(bar, txt, cmd, tip=tip).pack(side="left", padx=1)
+        self.layers = ScrollFrame(f)
+        self.layers.configure(bd=2, relief="sunken")
+        self.layers.pack(fill="both", expand=True, padx=2)
+        self.layers.inner.configure(bg=WHITE)
+        self.layers.canvas.configure(bg=WHITE)
+        self._layer_icons = {k: ImageTk.PhotoImage(art.layer_icon(k)) for k in ("eye", "eye_off", "lock", "unlock")}
+        self._type_icons = {}
+        self._drop_line = tk.Frame(self.layers.inner, bg="#ff0000", height=2)
+
+    def _layer_name(self, el):
+        if el.get("name"):
+            return el["name"]
+        label = model.ELEMENTS[el["type"]]["label"]
+        detail = ""
+        if el["type"] in ("heading", "text", "link", "marquee", "blink", "box", "construction", "email"):
+            detail = el.get("text", "")
+        elif el["type"] == "clipart":
+            detail = art.CLIPART.get(el["art"], ("",))[0]
+        elif el["type"] == "image":
+            detail = os.path.basename(el.get("src", "")) or "(empty)"
+        elif el["type"] == "badge":
+            detail = " ".join(art.BADGES.get(el["preset"], ("", ""))[:2]).title()
+        detail = " ".join(detail.split())
+        if len(detail) > 26:
+            detail = detail[:25] + "…"
+        return f"{label}: {detail}" if detail else label
+
+    def refresh_layers(self):
+        inner = self.layers.inner
+        for w in inner.winfo_children():
+            if w is not self._drop_line:
+                w.destroy()
+        self._drop_line.place_forget()
+        self._layer_rows = []
+        els = self.page["elements"]
+        if not els:
+            tk.Label(inner, text="Nothing on this page yet.", bg=WHITE, fg="#808080").pack(anchor="w", padx=4)
+        for el in reversed(els):
+            row = tk.Frame(inner, bg=WHITE)
+            row.pack(fill="x")
+            eye = tk.Label(row, image=self._layer_icons["eye_off" if el.get("hidden") else "eye"], bg=WHITE,
+                           cursor="hand2")
+            eye.pack(side="left", padx=(2, 0))
+            eye.bind("<Button-1>", lambda e, el=el: self.toggle_layer("hidden", el))
+            lock = tk.Label(row, image=self._layer_icons["lock" if el.get("locked") else "unlock"], bg=WHITE,
+                            cursor="hand2")
+            lock.pack(side="left", padx=2)
+            lock.bind("<Button-1>", lambda e, el=el: self.toggle_layer("locked", el))
+            if el["type"] not in self._type_icons:
+                self._type_icons[el["type"]] = ImageTk.PhotoImage(art.tool_icon(el["type"]).resize((16, 16)))
+            ic = tk.Label(row, image=self._type_icons[el["type"]], bg=WHITE)
+            ic.pack(side="left")
+            name = tk.Label(row, text=self._layer_name(el), bg=WHITE, anchor="w", cursor="hand2",
+                            fg="#808080" if el.get("hidden") else "#000000")
+            name.pack(side="left", fill="x", expand=True, padx=2)
+            for w in (name, ic):
+                w.bind("<ButtonPress-1>", lambda e, el=el: self._layer_press(e, el))
+                w.bind("<B1-Motion>", self._layer_motion)
+                w.bind("<ButtonRelease-1>", self._layer_release)
+                w.bind("<Double-Button-1>", lambda e, el=el: self.rename_layer(el))
+            self._layer_rows.append((el["id"], row, [row, eye, lock, ic, name], name))
+        self._highlight_layers()
+
+    def _highlight_layers(self):
+        for eid, row, widgets, name in getattr(self, "_layer_rows", []):
+            sel = eid == self.selected
+            try:
+                for w in widgets:
+                    w.configure(bg=NAVY if sel else WHITE)
+                if sel:
+                    name.configure(fg=WHITE)
+                else:
+                    el = next((e for e in self.page["elements"] if e["id"] == eid), None)
+                    name.configure(fg="#808080" if el and el.get("hidden") else "#000000")
+            except tk.TclError:
+                pass
+
+    def _update_layer_name(self, el):
+        for eid, row, widgets, name in self._layer_rows:
+            if eid == el["id"]:
+                try:
+                    name.configure(text=self._layer_name(el))
+                except tk.TclError:
+                    pass
+
+    def _layer_press(self, e, el):
+        self.selected = el["id"]
+        self.draw_selection()
+        self.show_props()
+        self._layer_drag = dict(id=el["id"], y=e.y_root, moved=False, target=None)
+
+    def _layer_target(self, y_root):
+        """Index (in list order, 0 = top) of the gap the pointer is nearest to."""
+        rows = self._layer_rows
+        for i, (_, row, _, _) in enumerate(rows):
+            mid = row.winfo_rooty() + row.winfo_height() / 2
+            if y_root < mid:
+                return i
+        return len(rows)
+
+    def _layer_motion(self, e):
+        d = self._layer_drag
+        if not d:
+            return
+        if not d["moved"] and abs(e.y_root - d["y"]) < 4:
+            return
+        d["moved"] = True
+        i = self._layer_target(e.y_root)
+        d["target"] = i
+        rows = self._layer_rows
+        if not rows:
+            return
+        if i < len(rows):
+            y = rows[i][1].winfo_y()
+        else:
+            last = rows[-1][1]
+            y = last.winfo_y() + last.winfo_height()
+        self._drop_line.place(x=0, y=max(0, y - 1), relwidth=1)
+        self._drop_line.lift()
+        self.hint("Drop to move this layer here (top = in front).")
+
+    def _layer_release(self, e):
+        d, self._layer_drag = self._layer_drag, None
+        self._drop_line.place_forget()
+        if not d or not d["moved"] or d["target"] is None:
+            return
+        order = [r[0] for r in self._layer_rows]   # top first
+        src = order.index(d["id"])
+        dst = d["target"]
+        if dst in (src, src + 1):
+            return
+        order.pop(src)
+        order.insert(dst - 1 if dst > src else dst, d["id"])
+        by_id = {el["id"]: el for el in self.page["elements"]}
+        self.push_undo()
+        self.page["elements"] = [by_id[i] for i in reversed(order)]
+        self.mark_dirty()
+        self.redraw()
+        self.hint("Layer moved.")
+
+    def toggle_layer(self, key, el=None):
+        el = el or self.sel_el()
+        if not el:
+            self.hint("Pick a layer first.")
+            return
+        self.push_undo()
+        el[key] = not el.get(key)
+        self.mark_dirty()
+        self.redraw()
+        if key == "hidden":
+            self.hint("Hidden - it won't appear on the page or in your web site." if el[key] else "Shown again.")
+        else:
+            self.hint("Locked - it can't be clicked or moved on the page (select it here in Layers)."
+                      if el[key] else "Unlocked.")
+
+    def rename_layer(self, el=None):
+        el = el or self.sel_el()
+        if not el:
+            return
+        name = simpledialog.askstring(APP, "Name for this layer (leave empty for automatic):", parent=self,
+                                      initialvalue=el.get("name", ""))
+        if name is None:
+            return
+        self.push_undo()
+        el["name"] = name.strip()
+        self.mark_dirty()
+        self._update_layer_name(el)
+
+    # ------------------------------------------------------------ local library
+    def _thumb_worker(self):
+        while True:
+            label, path, size, tile = self._thumb_jobs.get()
+            try:
+                with Image.open(path) as im:
+                    src = im.convert("RGBA")
+                if tile:
+                    img = Image.new("RGB", size, "#ffffff")
+                    t = src.copy()
+                    t.thumbnail((size[0], size[1]))
+                    if src.width <= size[0] and src.height <= size[1]:
+                        t = src
+                    for x in range(0, size[0], max(1, t.width)):
+                        for y in range(0, size[1], max(1, t.height)):
+                            img.paste(t, (x, y))
+                else:
+                    img = src
+                    img.thumbnail(size)
+                self._thumb_done.put((label, img))
+            except Exception:
+                pass
+
+    def _deliver_thumbs(self):
+        for _ in range(12):
+            try:
+                label, img = self._thumb_done.get_nowait()
+            except queue.Empty:
+                return
+            try:
+                if label.winfo_exists():
+                    ph = ImageTk.PhotoImage(img)
+                    label._photo = ph
+                    label.configure(image=ph)
+            except tk.TclError:
+                pass
+
+    def _library_folders(self, kind):
+        """User folders of this kind, plus the auto folder of things saved from the web."""
+        out = [(d["path"], os.path.basename(d["path"].rstrip("/")) or d["path"], True)
+               for d in self.library if d.get("kind") == kind]
+        auto = os.path.join(online.LIBRARY, "gifs" if kind == "pictures" else "textures")
+        if os.path.isdir(auto) and os.listdir(auto):
+            out.append((auto, "Saved from GifCities" if kind == "pictures" else "Saved from Texture Station",
+                        False))
+        return out
+
+    @staticmethod
+    def _scan(folder, limit=300):
+        found = []
+        for root, dirs, files in os.walk(folder):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for f in sorted(files):
+                if f.lower().endswith(IMAGE_EXTS):
+                    found.append(os.path.join(root, f))
+                    if len(found) >= limit:
+                        return found
+        return found
+
+    def _library_sections(self, sf, i, kind):
+        row = i // 2 + 1
+        payload_kind = "file" if kind == "pictures" else "filebg"
+        blank = Image.new("RGBA", (40, 32), (0, 0, 0, 0))
+        for folder, label, removable in self._library_folders(kind):
+            head = tk.Frame(sf.inner, bg=NAVY)
+            head.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+            tk.Label(head, text=" " + label, bg=NAVY, fg=WHITE, font=UI_BOLD, anchor="w").pack(
+                side="left", fill="x", expand=True)
+            if removable:
+                x = tk.Label(head, text=" x ", bg=NAVY, fg=WHITE, cursor="hand2")
+                x.pack(side="right")
+                x.bind("<Button-1>", lambda e, p=folder: self.remove_library_folder(p))
+                Tooltip(x, "Remove this folder from the library (your files are not deleted)")
+            Tooltip(head.winfo_children()[0], folder)
+            row += 1
+            files = self._scan(folder) if os.path.isdir(folder) else []
+            if not files:
+                tk.Label(sf.inner, text="(no pictures found here)" if os.path.isdir(folder) else
+                         "(folder not found)", bg=GRAY, fg="#606060").grid(row=row, column=0, columnspan=2)
+                row += 1
+            for k, path in enumerate(files):
+                name = os.path.basename(path)
+                short = name if len(name) <= 15 else name[:13] + "…"
+                t = self._tile(sf.inner, row + k // 2, k % 2, blank, short, (payload_kind, path),
+                               name + ("\n(drag onto the page to use as the background)" if kind == "backgrounds"
+                                       else "\n(drag onto the page, or onto a Picture to swap it)"))
+                self._thumb_jobs.put((t, path, (64, 40) if kind == "backgrounds" else (40, 32),
+                                      kind == "backgrounds"))
+            row += (len(files) + 1) // 2
+        bevel_button(sf.inner, "+ Add a folder of my own " + ("pictures..." if kind == "pictures" else
+                                                               "backgrounds..."),
+                     lambda: self.add_library_folder(kind)).grid(row=row + 1, column=0, columnspan=2,
+                                                                 sticky="ew", padx=2, pady=8)
+
+    def add_library_folder(self, kind):
+        path = ask_dir(self, f"Choose a folder of {'pictures and GIFs' if kind == 'pictures' else 'backgrounds'}",
+                       self.recent_dir)
+        if not path:
+            return
+        path = os.path.abspath(path)
+        if any(d["path"] == path and d["kind"] == kind for d in self.library):
+            self.hint("That folder is already in your library.")
+            return
+        self.library.append(dict(path=path, kind=kind))
+        self.recent_dir = path
+        self._save_settings()
+        self._refresh_library_tabs()
+        n = len(self._scan(path))
+        self.hint(f"Added '{os.path.basename(path)}' to your library ({n} pictures). Find it in the "
+                  f"{'Clip Art' if kind == 'pictures' else 'Backgrounds'} tab.")
+
+    def remove_library_folder(self, path):
+        if not messagebox.askyesno(APP, f"Remove this folder from your library?\n\n{path}\n\n"
+                                        "(Your files stay where they are.)", parent=self):
+            return
+        self.library = [d for d in self.library if d["path"] != path]
+        self._save_settings()
+        self._refresh_library_tabs()
+
+    def _refresh_library_tabs(self, quiet=False):
+        self._fill_clipart_tab()
+        self._fill_backgrounds_tab()
+        if not quiet:
+            self.hint("Library refreshed.")
+
+    def _fill_library_menu(self):
+        m = self.library_menu
+        m.delete(0, "end")
+        m.add_command(label="Add Folder of Pictures / GIFs...", command=lambda: self.add_library_folder("pictures"))
+        m.add_command(label="Add Folder of Backgrounds...", command=lambda: self.add_library_folder("backgrounds"))
+        m.add_command(label="Refresh Library", command=self._refresh_library_tabs)
+        if self.library:
+            m.add_separator()
+            for d in self.library:
+                m.add_command(label=f"Remove: {d['path']}  ({d['kind']})",
+                              command=lambda p=d["path"]: self.remove_library_folder(p))
+        m.add_separator()
+        m.add_command(label="Search GifCities...", command=lambda: self.open_gallery("gif"))
+        m.add_command(label="Texture Station...", command=lambda: self.open_gallery("tex"))
+
+    def open_gallery(self, tab="gif"):
+        from . import gallery
+        if self._gallery is not None and self._gallery.winfo_exists():
+            self._gallery.show(tab)
+            return
+        self._gallery = gallery.WebGallery(self, tab)
+
+    # ------------------------------------------------------------ helpers
+    @property
+    def page(self):
+        return self.project["pages"][self.page_idx]
+
+    def sel_el(self):
+        if not self.selected:
+            return None
+        for el in self.page["elements"]:
+            if el["id"] == self.selected:
+                return el
+        return None
+
+    def _snap(self, v):
+        v = int(round(v))
+        return int(round(v / GRID) * GRID) if self.snap.get() else v
+
+    def _grow_page(self, el):
+        bottom = el["y"] + el["h"] + 40
+        if bottom > self.page["height"]:
+            self.page["height"] = int((bottom + 99) // 100 * 100)
+
+    def mark_dirty(self, d=True):
+        self.dirty = d
+        name = os.path.basename(self.path) if self.path else "Untitled"
+        self.title(f"{APP} - {name}{' *' if d else ''}")
+
+    def tkfont(self, fam, px, bold=False, italic=False, underline=False):
+        fam = fam or self.page["font"]
+        key = (fam, int(px), bool(bold), bool(italic), bool(underline))
+        if key not in self._fonts:
+            real = fam
+            for cand in TK_FONT_FALLBACK.get(fam, [fam]):
+                if cand in self._families:
+                    real = cand
+                    break
+            self._fonts[key] = tkfont.Font(self, family=real, size=-max(4, int(px)),
+                                           weight="bold" if bold else "normal",
+                                           slant="italic" if italic else "roman", underline=underline)
+        return self._fonts[key]
+
+    def photo(self, key, make):
+        """Cached PhotoImage (or list of them)."""
+        if key not in self._photos:
+            if len(self._photos) > 400:
+                self._photos.clear()
+            self._photos[key] = make()
+        return self._photos[key]
+
+    def frames_photos(self, key, frames, w, h, smooth=False):
+        def make():
+            rs = Image.LANCZOS if smooth else Image.NEAREST
+            return [ImageTk.PhotoImage(f.convert("RGBA").resize((max(1, int(w)), max(1, int(h))), rs))
+                    for f in frames]
+        return self.photo(key, make)
+
+    # ------------------------------------------------------------ undo
+    def _snapshot(self):
+        return json.dumps(dict(p=self.project, i=self.page_idx, s=self.selected))
+
+    def push_undo(self, key=None):
+        now = time.time()
+        if key is not None and key == self._undo_key and now - self._undo_time < 1.5:
+            self._undo_time = now
+            return
+        self._undo_key, self._undo_time = key, now
+        self.undo_stack.append(self._snapshot())
+        del self.undo_stack[:-200]
+        self.redo_stack.clear()
+
+    def _restore(self, snap):
+        d = json.loads(snap)
+        self.project, self.page_idx, self.selected = d["p"], d["i"], d["s"]
+        self.page_idx = min(self.page_idx, len(self.project["pages"]) - 1)
+        self._undo_key = None
+        self.mark_dirty()
+        self.refresh_all()
+
+    def undo(self):
+        if not self.undo_stack:
+            self.hint("Nothing to undo.")
+            return
+        self.redo_stack.append(self._snapshot())
+        self._restore(self.undo_stack.pop())
+        self.hint("Undone.")
+
+    def redo(self):
+        if not self.redo_stack:
+            self.hint("Nothing to redo.")
+            return
+        self.undo_stack.append(self._snapshot())
+        self._restore(self.redo_stack.pop())
+        self.hint("Redone.")
+
+    # ------------------------------------------------------------ drawing
+    def refresh_all(self):
+        self._refresh_pages()
+        self.redraw()
+        self.show_props()
+
+    def _refresh_pages(self):
+        self.page_list.delete(0, "end")
+        files = model.page_filenames(self.project)
+        for p in self.project["pages"]:
+            self.page_list.insert("end", f" {p['title']}   ({files[p['id']]})")
+        self.page_list.selection_clear(0, "end")
+        self.page_list.selection_set(self.page_idx)
+        self.theme_var.set(self.page.get("theme", ""))
+
+    def _update_scrollregion(self):
+        c = self.canvas
+        w = int(int(self.page["width"]) * self.zoom) + 2 * PAD
+        h = int(int(self.page["height"]) * self.zoom) + 2 * PAD
+        c.configure(scrollregion=(0, 0, max(w, c.winfo_width()), max(h, c.winfo_height())))
+
+    def _on_canvas_configure(self, _e=None):
+        if self._page_origin() != self._last_origin:
+            self.redraw()
+        else:
+            self._update_scrollregion()
+
+    def _page_origin(self):
+        """Canvas x of the page's left edge (page is centred when the window is wide)."""
+        cw = self.canvas.winfo_width()
+        return max(PAD, int(cw - int(self.page["width"]) * self.zoom) // 2), PAD
+
+    def to_canvas(self, x, y):
+        ox, oy = self._page_origin()
+        return ox + x * self.zoom, oy + y * self.zoom
+
+    def to_page(self, ex, ey):
+        ox, oy = self._page_origin()
+        return (self.canvas.canvasx(ex) - ox) / self.zoom, (self.canvas.canvasy(ey) - oy) / self.zoom
+
+    # ---- zoom
+    def set_zoom(self, z, ex=None, ey=None):
+        z = max(ZOOMS[0], min(ZOOMS[-1], z))
+        self.zoom_label.configure(text=f"{round(z * 100)}%")
+        if abs(z - self.zoom) < 1e-6:
+            return
+        c = self.canvas
+        if ex is None:
+            ex, ey = c.winfo_width() / 2, c.winfo_height() / 2
+        px, py = self.to_page(ex, ey)
+        self.zoom = z
+        self.redraw()
+        cx, cy = self.to_canvas(px, py)
+        sr = [float(v) for v in str(c.cget("scrollregion")).split()]
+        tw, th = max(1, sr[2] - sr[0]), max(1, sr[3] - sr[1])
+        c.xview_moveto(max(0, (cx - ex) / tw))
+        c.yview_moveto(max(0, (cy - ey) / th))
+        self.hint(f"Zoom {round(z * 100)}%  (Ctrl+mouse wheel to zoom, Ctrl+0 for 100%)")
+
+    def zoom_step(self, d, ex=None, ey=None):
+        cur = self.zoom
+        if d > 0:
+            nxt = next((z for z in ZOOMS if z > cur + 1e-6), ZOOMS[-1])
+        else:
+            nxt = next((z for z in reversed(ZOOMS) if z < cur - 1e-6), ZOOMS[0])
+        self.set_zoom(nxt, ex, ey)
+
+    def zoom_fit(self):
+        avail = self.canvas.winfo_width() - 2 * PAD
+        self.set_zoom(max(ZOOMS[0], min(ZOOMS[-1], avail / int(self.page["width"]))))
+
+    def redraw(self):
+        c = self.canvas
+        c.delete("all")
+        self._keep = []
+        self._anims = {}
+        page = self.page
+        RW, RH = int(page["width"]), int(page["height"])
+        W, H = int(RW * self.zoom), int(RH * self.zoom)
+        self._update_scrollregion()
+        ox, oy = self._page_origin()
+        self._last_origin = (ox, oy)
+        c.create_rectangle(ox + 6, oy + 6, ox + W + 6, oy + H + 6, fill="#003030", outline="")
+        bg = self._page_bg(page)
+        if bg:
+            c.create_image(ox, oy, image=bg, anchor="nw")
+        else:
+            c.create_rectangle(ox, oy, ox + W, oy + H, fill=page["bg_color"], outline="")
+        c.create_rectangle(ox - 1, oy - 1, ox + W, oy + H, outline="#000000")
+        if self.show_grid.get():
+            step = GRID * 4 * self.zoom
+            n = 0
+            while n * step < W:
+                c.create_line(ox + n * step, oy, ox + n * step, oy + H, fill="#7f7f7f", dash=(1, 3))
+                n += 1
+            n = 0
+            while n * step < H:
+                c.create_line(ox, oy + n * step, ox + W, oy + n * step, fill="#7f7f7f", dash=(1, 3))
+                n += 1
+        for el in page["elements"]:
+            self.draw_element(el)
+        c.create_text(ox + W - 4, oy + H + 4, anchor="ne", fill="#c0ffff", font=UI_FONT,
+                      text=f"{model.page_filenames(self.project)[page['id']]}  -  {RW} x {RH}")
+        self.draw_selection()
+        self.refresh_layers()
+
+    def _page_bg(self, page):
+        z = self.zoom
+        W, H = int(int(page["width"]) * z), int(int(page["height"]) * z)
+        src = page.get("bg_image") or page.get("bg_pattern")
+        if not src or src == "none":
+            return None
+        key = ("bg", src, page["bg_color"], W, H, z)
+
+        def make():
+            if page.get("bg_image"):
+                try:
+                    tile = Image.open(page["bg_image"]).convert("RGB")
+                except OSError:
+                    return None
+            else:
+                tile = art.background(page["bg_pattern"])
+                if tile is None:
+                    return None
+            if z != 1:
+                tile = tile.resize((max(1, round(tile.width * z)), max(1, round(tile.height * z))),
+                                   Image.NEAREST if z > 1 else Image.LANCZOS)
+            img = Image.new("RGB", (W, H), page["bg_color"])
+            tw, th = max(1, tile.width), max(1, tile.height)
+            for x in range(0, W, tw):
+                for y in range(0, H, th):
+                    img.paste(tile, (x, y))
+            return ImageTk.PhotoImage(img)
+        return self.photo(key, make)
+
+    def redraw_element(self, el):
+        c = self.canvas
+        tag = "e" + el["id"]
+        c.delete(tag)
+        self._anims.pop(el["id"], None)
+        self.draw_element(el)
+        els = self.page["elements"]
+        i = els.index(el)
+        for nxt in els[i + 1:]:
+            if c.find_withtag("e" + nxt["id"]):
+                c.tag_lower(tag, "e" + nxt["id"])
+                break
+        self.draw_selection()
+
+    # ---- drawing primitives
+    def _bevel(self, x0, y0, x1, y1, tags, raised=True, width=2, fill=GRAY, light=WHITE, dark=DARKER):
+        c = self.canvas
+        if fill:
+            c.create_rectangle(x0, y0, x1, y1, fill=fill, outline="", tags=tags)
+        tl, br = (light, dark) if raised else (dark, light)
+        for i in range(width):
+            c.create_line(x0 + i, y1 - i, x0 + i, y0 + i, x1 - i, y0 + i, fill=tl, tags=tags)
+            c.create_line(x0 + i, y1 - i, x1 - i, y1 - i, x1 - i, y0 + i, fill=br, tags=tags)
+
+    def _wrap_lines(self, text, fnt, width):
+        lines = []
+        for para in text.split("\n"):
+            words = para.split(" ")
+            cur = ""
+            for w in words:
+                trial = (cur + " " + w) if cur else w
+                if fnt.measure(trial) <= width or not cur:
+                    cur = trial
+                else:
+                    lines.append(cur)
+                    cur = w
+            lines.append(cur)
+        return lines
+
+    def _center_text(self, x0, y0, x1, y1, text, fnt, fill, tags, align="center", shadow=None):
+        c = self.canvas
+        anchor = {"left": "w", "right": "e"}.get(align, "center")
+        x = {"left": x0 + 2, "right": x1 - 2}.get(align, (x0 + x1) / 2)
+        y = (y0 + y1) / 2
+        if shadow:
+            c.create_text(x + 1, y + 1, text=text, font=fnt, fill=shadow, anchor=anchor, tags=tags,
+                          justify=align, width=max(1, x1 - x0))
+        return c.create_text(x, y, text=text, font=fnt, fill=fill, anchor=anchor, tags=tags, justify=align,
+                             width=max(1, x1 - x0))
+
+    def _anim_frames(self, el, items, photos, duration):
+        if len(photos) < 2:
+            return
+        state = {"i": 0}
+
+        def tick(t):
+            i = int(t / max(20, duration)) % len(photos)
+            if i != state["i"]:
+                state["i"] = i
+                for it in items:
+                    self.canvas.itemconfigure(it, image=photos[i])
+        self._anims[el["id"]] = tick
+
+    def _link_widget(self, x0, y0, x1, y1, text, style, fnt_args, color, tags):
+        c = self.canvas
+        page = self.page
+        if style == "button":
+            self._bevel(x0, y0, x1, y1, tags)
+            self._center_text(x0, y0, x1, y1, text, self.tkfont(*fnt_args), color or "#000000", tags)
+        elif style == "3D button":
+            self._bevel(x0, y0, x1, y1, tags, width=3, fill="#4466cc", light="#99bbff", dark="#1a2a66")
+            self._center_text(x0, y0, x1, y1, text, self.tkfont(*fnt_args), color or "#ffffff", tags,
+                              shadow="#000000")
+        elif style == "neon":
+            col = color or page["link_color"]
+            c.create_rectangle(x0, y0, x1, y1, fill="#000000", outline=col, width=2, tags=tags)
+            self._center_text(x0, y0, x1, y1, text, self.tkfont(*fnt_args), col, tags)
+        else:
+            fam, px, b, it = fnt_args
+            self._center_text(x0, y0, x1, y1, text, self.tkfont(fam, px, b, it, True),
+                              color or page["link_color"], tags)
+
+    # ---- element renderers
+    def draw_element(self, el):
+        c = self.canvas
+        page = self.page
+        if el.get("hidden"):
+            return
+        tags = ("el", "e" + el["id"])
+        x0, y0 = self.to_canvas(el["x"], el["y"])
+        zz = self.zoom
+        if zz != 1:  # draw a scaled copy; the real element keeps its page-pixel sizes
+            el = dict(el)
+            for k in ("w", "h", "size", "border", "border_width"):
+                if isinstance(el.get(k), (int, float)) and not isinstance(el.get(k), bool):
+                    el[k] = max(1, int(round(el[k] * zz))) if el[k] else 0
+        x1, y1 = x0 + el["w"], y0 + el["h"]
+        t = el["type"]
+        fargs = (el.get("font", ""), el.get("size", 16), el.get("bold"), el.get("italic"))
+
+        if t == "heading":
+            color = el["color"] or page["heading_color"]
+            fnt = self.tkfont(*fargs)
+            eff, align = el["effect"], el["align"]
+            if eff == "rainbow":
+                lines = self._wrap_lines(el["text"], fnt, el["w"])
+                lh = fnt.metrics("linespace")
+                y = (y0 + y1) / 2 - lh * len(lines) / 2
+                k = 0
+                for line in lines:
+                    lw = fnt.measure(line)
+                    x = {"left": x0, "right": x1 - lw}.get(align, (x0 + x1 - lw) / 2)
+                    for ch in line:
+                        if not ch.isspace():
+                            c.create_text(x + 2, y + 2, text=ch, font=fnt, fill="#000000", anchor="nw", tags=tags)
+                            c.create_text(x, y, text=ch, font=fnt, fill=RAINBOW[k % len(RAINBOW)], anchor="nw",
+                                          tags=tags)
+                            k += 1
+                        x += fnt.measure(ch)
+                    y += lh
+                return
+            offsets = {"shadow": [(3, 3, "#000000")],
+                       "outline": [(dx, dy, "#000000") for dx in (-2, 0, 2) for dy in (-2, 0, 2) if dx or dy],
+                       "glow": [(dx, dy, "#ffffff") for dx in (-2, 0, 2) for dy in (-2, 0, 2) if dx or dy],
+                       "3D": [(i, i, g) for i, g in [(5, "#333333"), (4, "#555555"), (3, "#666666"),
+                                                    (2, "#777777"), (1, "#888888")]]}.get(eff, [])
+            for dx, dy, col in offsets:
+                self._center_text(x0 + dx, y0 + dy, x1 + dx, y1 + dy, el["text"], fnt, col, tags, align)
+            self._center_text(x0, y0, x1, y1, el["text"], fnt, color, tags, align)
+
+        elif t == "text":
+            if el.get("bg"):
+                c.create_rectangle(x0, y0, x1, y1, fill=el["bg"], outline="", tags=tags)
+            pad = 4 if el.get("bg") else 0
+            self._draw_rich(el, x0 + pad, y0 + pad, el["w"] - pad * 2, fargs, el["color"] or page["text_color"],
+                            el["align"], tags)
+
+        elif t == "image":
+            src = el.get("src")
+            ok = False
+            if src and os.path.isfile(src):
+                try:
+                    key = ("img", src, os.path.getmtime(src), el["w"], el["h"])
+
+                    def make(src=src, w=el["w"], h=el["h"]):
+                        with Image.open(src) as pil:
+                            dur = pil.info.get("duration", 100) or 100
+                            frames = [f.convert("RGBA").resize((max(1, w), max(1, h)), Image.LANCZOS)
+                                      for f in ImageSequence.Iterator(pil)][:80]
+                        return [ImageTk.PhotoImage(f) for f in frames], dur
+                    photos, dur = self.photo(key, make)
+                    it = c.create_image(x0, y0, image=photos[0], anchor="nw", tags=tags)
+                    self._anim_frames(el, [it], photos, dur)
+                    ok = True
+                except Exception:
+                    ok = False
+            if not ok:
+                c.create_rectangle(x0, y0, x1, y1, fill="#e0e0e0", outline="#808080", dash=(4, 2), tags=tags)
+                self._center_text(x0, y0, x1, y1, "Double-click\nto choose a picture", self.tkfont("Arial", 12),
+                                  "#404040", tags)
+            if el.get("border"):
+                b = int(el["border"])
+                c.create_rectangle(x0 + b / 2, y0 + b / 2, x1 - b / 2, y1 - b / 2, width=b,
+                                   outline=page["link_color"] if el.get("link") else "#000000", tags=tags)
+
+        elif t in ("clipart", "badge", "construction", "hr", "counter"):
+            if t == "clipart":
+                frames, dur = art.clipart(el["art"])
+                key = ("clip", el["art"], el["w"], el["h"])
+            elif t == "badge":
+                frames, dur, key = [art.badge_image(el["preset"])], 0, ("badge", el["preset"], el["w"], el["h"])
+            elif t == "construction":
+                frames, dur = art.construction_frames(el["w"], el["h"], el["text"])
+                key = ("uc", el["text"], el["w"], el["h"])
+            elif t == "hr":
+                if el["style"] == "groove":
+                    my = (y0 + y1) / 2
+                    hh = max(1, el["h"] // 4)
+                    c.create_rectangle(x0, my - hh, x1, my + hh, fill=el["color"], outline="", tags=tags)
+                    c.create_line(x0, my - hh, x1, my - hh, fill="#404040", tags=tags)
+                    c.create_line(x0, my + hh, x1, my + hh, fill="#ffffff", tags=tags)
+                    return
+                frames, dur = [art.hr_image(el["style"], el["w"], el["h"], el["color"])], 0
+                key = ("hr", el["style"], el["w"], el["h"], el["color"])
+            else:  # counter
+                hh = max(6, int(min(el["h"] - 6 * zz, 60 * zz)))
+                img = art.counter_image(el["number"], el["digits"], el["style"], hh)
+                fnt = self.tkfont(*fargs)
+                tw = fnt.measure(el["label"])
+                total = tw + 8 + img.width
+                sx = x0 + (el["w"] - total) / 2
+                c.create_text(sx, (y0 + y1) / 2, text=el["label"], font=fnt, anchor="w",
+                              fill=el["color"] or page["text_color"], tags=tags)
+                ph = self.photo(("ctr", el["number"], el["digits"], el["style"], hh),
+                                lambda: ImageTk.PhotoImage(img))
+                c.create_image(sx + tw + 8, (y0 + y1) / 2, image=ph, anchor="w", tags=tags)
+                return
+            photos = self.frames_photos(key, frames, el["w"], el["h"], smooth=(t == "construction"))
+            it = c.create_image(x0, y0, image=photos[0], anchor="nw", tags=tags)
+            self._anim_frames(el, [it], photos, dur)
+
+        elif t == "link":
+            self._link_widget(x0, y0, x1, y1, el["text"], el["style"], fargs, el["color"], tags)
+
+        elif t == "marquee":
+            if el.get("bg"):
+                c.create_rectangle(x0, y0, x1, y1, fill=el["bg"], outline="", tags=tags)
+            fnt = self.tkfont(*fargs)
+            col = el["color"] or page["text_color"]
+            text = el["text"]
+            tw = fnt.measure(text)
+            ym = (y0 + y1) / 2
+            item = c.create_text(x0, ym, text="", font=fnt, fill=col, anchor="w", tags=tags)
+            spd = max(1, int(el["speed"]))
+            if el["direction"] == "bounce" and tw < el["w"]:
+                span = el["w"] - tw
+
+                def tick(tm, item=item):
+                    p = (tm * spd * 0.03) % (2 * span or 1)
+                    p = p if p <= span else 2 * span - p
+                    c.coords(item, x0 + p, ym)
+                    c.itemconfigure(item, text=text)
+            else:
+                space = fnt.measure(" ") or 4
+                gap = " " * max(4, int((el["w"] - tw) / space) + 4 if tw < el["w"] else 6)
+                loop = text + gap
+                n = len(loop)
+                cache = {}
+
+                def visible(start):
+                    if start not in cache:
+                        s = (loop * 3)[start:start + n * 2]
+                        lo, hi = 0, len(s)
+                        while lo < hi:  # longest prefix that fits
+                            mid = (lo + hi + 1) // 2
+                            if fnt.measure(s[:mid]) <= el["w"]:
+                                lo = mid
+                            else:
+                                hi = mid - 1
+                        cache[start] = s[:lo]
+                    return cache[start]
+                step_ms = max(25, 260 - spd * 12)
+                rightward = el["direction"] == "right"
+
+                def tick(tm, item=item):
+                    k = int(tm / step_ms) % n
+                    start = (n - k) % n if rightward else k
+                    c.itemconfigure(item, text=visible(start))
+            tick(0)
+            self._anims[el["id"]] = tick
+
+        elif t == "blink":
+            self._center_text(x0, y0, x1, y1, el["text"], self.tkfont(*fargs), el["color"] or page["text_color"],
+                              tags, el["align"])
+            tag = "e" + el["id"]
+
+            def tick(tm):
+                c.itemconfigure(tag, state="hidden" if int(tm / 500) % 2 else "normal")
+            self._anims[el["id"]] = tick
+
+        elif t == "navbar":
+            pages = self.project["pages"]
+            n = max(1, len(pages))
+            horiz = el["orientation"] == "horizontal"
+            gap = 4
+            for i, pg in enumerate(pages):
+                if horiz:
+                    cw = (el["w"] - gap * (n - 1)) / n
+                    bx0, by0, bx1, by1 = x0 + i * (cw + gap), y0, x0 + i * (cw + gap) + cw, y1
+                else:
+                    ch = (el["h"] - gap * (n - 1)) / n
+                    bx0, by0, bx1, by1 = x0, y0 + i * (ch + gap), x1, y0 + i * (ch + gap) + ch
+                self._link_widget(bx0, by0, bx1, by1, pg["title"], el["style"], fargs, el["color"], tags)
+
+        elif t == "email":
+            frames, dur = art.clipart("mail")
+            ih = max(16, el["h"] - 4)
+            iw = int(frames[0].width * ih / frames[0].height)
+            fnt = self.tkfont(*fargs)
+            tw = fnt.measure(el["text"])
+            sx = x0 + (el["w"] - (iw + 6 + tw)) / 2
+            photos = self.frames_photos(("clip", t, iw, ih), frames, iw, ih)
+            it = c.create_image(sx, (y0 + y1) / 2, image=photos[0], anchor="w", tags=tags)
+            self._anim_frames(el, [it], photos, dur)
+            c.create_text(sx + iw + 6, (y0 + y1) / 2, text=el["text"], anchor="w",
+                          font=self.tkfont(fargs[0], fargs[1], fargs[2], fargs[3], True),
+                          fill=el["color"] or page["link_color"], tags=tags)
+
+        elif t == "music":
+            self._bevel(x0, y0, x1, y1, tags)
+            self._bevel(x0 + 4, y0 + 4, x1 - 4, y1 - 4, tags, raised=False, width=1, fill="#000000")
+            my = (y0 + y1) / 2
+            c.create_polygon(x0 + 12, my - 7, x0 + 12, my + 7, x0 + 24, my, fill="#00ff00", tags=tags)
+            name = os.path.basename(el["src"]) if el.get("src") else "(double-click to choose music)"
+            c.create_text(x0 + 32, my, text="♫ " + name, fill="#00ff00", anchor="w",
+                          font=("DejaVu Sans Mono", 9), tags=tags, width=max(1, el["w"] - 40))
+
+        elif t == "box":
+            bw = int(el["border_width"]) if el["border"] != "none" else 0
+            if el.get("bg"):
+                c.create_rectangle(x0, y0, x1, y1, fill=el["bg"], outline="", tags=tags)
+            bc = el["border_color"] or GRAY
+            if bw:
+                light, dark = self._shade(bc, 1.6), self._shade(bc, 0.4)
+                b = el["border"]
+                if b in ("outset", "inset"):
+                    self._bevel(x0, y0, x1 - 1, y1 - 1, tags, raised=(b == "outset"), width=bw, fill=None,
+                                light=light, dark=dark)
+                elif b in ("ridge", "groove"):
+                    h = max(1, bw // 2)
+                    self._bevel(x0, y0, x1 - 1, y1 - 1, tags, raised=(b == "ridge"), width=h, fill=None,
+                                light=light, dark=dark)
+                    self._bevel(x0 + h, y0 + h, x1 - 1 - h, y1 - 1 - h, tags, raised=(b != "ridge"),
+                                width=max(1, bw - h), fill=None, light=light, dark=dark)
+                else:
+                    dash = {"dashed": (8, 4), "dotted": (2, 3)}.get(b)
+                    if b == "double" and bw >= 3:
+                        t3 = max(1, bw // 3)
+                        c.create_rectangle(x0 + t3 / 2, y0 + t3 / 2, x1 - t3 / 2, y1 - t3 / 2, outline=bc,
+                                           width=t3, tags=tags)
+                        o = bw - t3 / 2
+                        c.create_rectangle(x0 + o, y0 + o, x1 - o, y1 - o, outline=bc, width=t3, tags=tags)
+                    else:
+                        c.create_rectangle(x0 + bw / 2, y0 + bw / 2, x1 - bw / 2, y1 - bw / 2, outline=bc,
+                                           width=bw, dash=dash, tags=tags)
+            if el.get("text"):
+                self._draw_rich(el, x0 + bw + 8, y0 + bw + 8, el["w"] - 2 * bw - 16, fargs,
+                                el["color"] or page["text_color"], "left", tags)
+
+        elif t == "webring":
+            c.create_rectangle(x0, y0, x1, y1, fill=el["bg"], outline="", tags=tags)
+            self._bevel(x0, y0, x1 - 1, y1 - 1, tags, width=2, fill=None)
+            self._bevel(x0 + 2, y0 + 2, x1 - 3, y1 - 3, tags, raised=False, width=2, fill=None)
+            fnt = self.tkfont(page["font"], 13 * zz)
+            fntb = self.tkfont(page["font"], 13 * zz, True)
+            my = (y0 + y1) / 2
+            c.create_text((x0 + x1) / 2, my - 11 * zz, text=f"This site is a proud member of the {el['name']} webring!",
+                          fill=el["color"], font=fnt, tags=tags, width=max(1, el["w"] - 12), justify="center")
+            c.create_text((x0 + x1) / 2, my + 13 * zz, text="[ << Prev | Ring Home | Next >> ]",
+                          fill=el["color"], font=fntb, tags=tags)
+
+    def _draw_rich(self, el, x0, y0, width, fargs, color, align, tags):
+        """Lay out formatted text (bold/italic/underline/links) word by word."""
+        c = self.canvas
+        fam, px, bold, italic = fargs
+        width = max(8, width)
+
+        def fnt(st):
+            return self.tkfont(fam, px, bold or st.get("b"), italic or st.get("i"),
+                               bool(st.get("u") or st.get("link")))
+        lines, lw, wrapped = [[]], 0, False
+        for text, st in model.rich_runs(el):
+            f = fnt(st)
+            for tok in re.split(r"(\n| )", text):
+                if not tok:
+                    continue
+                if tok == "\n":
+                    lines.append([])
+                    lw, wrapped = 0, False
+                    continue
+                w = f.measure(tok)
+                if tok == " " and not lines[-1] and wrapped:
+                    continue
+                if tok != " " and lines[-1] and lw + w > width:
+                    lines.append([])
+                    lw, wrapped = 0, True
+                lines[-1].append((tok, st, f, w))
+                lw += w
+        base_lh = fnt({}).metrics("linespace")
+        y = y0
+        for line in lines:
+            while line and line[-1][0] == " ":
+                line = line[:-1]
+            total = sum(t[3] for t in line)
+            x = {"left": x0, "right": x0 + width - total}.get(align, x0 + (width - total) / 2)
+            for tok, st, f, w in line:
+                if tok != " " or st.get("u") or st.get("link"):
+                    c.create_text(x, y, text=tok, font=f, anchor="nw", tags=tags,
+                                  fill=self.page["link_color"] if st.get("link") else color)
+                x += w
+            y += max([t[2].metrics("linespace") for t in line] or [base_lh])
+
+    @staticmethod
+    def _shade(color, k):
+        try:
+            r, g, b = art._hex(color)
+        except Exception:
+            r, g, b = 192, 192, 192
+        f = (lambda v: min(255, int(v + (255 - v) * (k - 1)))) if k > 1 else (lambda v: int(v * k))
+        return "#%02x%02x%02x" % (f(r), f(g), f(b))
+
+    def draw_selection(self):
+        c = self.canvas
+        c.delete("sel")
+        el = self.sel_el()
+        self._highlight_layers()
+        if not el:
+            return
+        x0, y0 = self.to_canvas(el["x"], el["y"])
+        x1, y1 = x0 + el["w"] * self.zoom, y0 + el["h"] * self.zoom
+        c.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline="#ffffff", tags="sel")
+        c.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline="#ff0000" if el.get("locked") else "#000000",
+                           dash=(3, 3), tags="sel")
+        if el.get("locked") or el.get("hidden"):
+            return
+        for name, (hx, hy) in self._handles(el).items():
+            c.create_rectangle(hx - HANDLE / 2, hy - HANDLE / 2, hx + HANDLE / 2, hy + HANDLE / 2,
+                               fill=NAVY, outline=WHITE, tags="sel")
+
+    def _handles(self, el):
+        x0, y0 = self.to_canvas(el["x"], el["y"])
+        x1, y1 = x0 + el["w"] * self.zoom, y0 + el["h"] * self.zoom
+        xm, ym = (x0 + x1) / 2, (y0 + y1) / 2
+        return {"nw": (x0, y0), "n": (xm, y0), "ne": (x1, y0), "e": (x1, ym),
+                "se": (x1, y1), "s": (xm, y1), "sw": (x0, y1), "w": (x0, ym)}
+
+    # ------------------------------------------------------------ animation
+    def _animate(self):
+        self._deliver_thumbs()
+        t = (time.time() - self._t0) * 1000
+        for fn in list(self._anims.values()):
+            try:
+                fn(t)
+            except tk.TclError:
+                pass
+        self.after(50, self._animate)
+
+    # ------------------------------------------------------------ canvas mouse
+    def _hit(self, px, py):
+        for el in reversed(self.page["elements"]):
+            if el.get("hidden") or el.get("locked"):
+                continue
+            if el["x"] - 2 <= px <= el["x"] + el["w"] + 2 and el["y"] - 2 <= py <= el["y"] + el["h"] + 2:
+                return el
+        return None
+
+    def _hit_handle(self, ex, ey):
+        el = self.sel_el()
+        if not el or el.get("locked") or el.get("hidden"):
+            return None
+        cx, cy = self.canvas.canvasx(ex), self.canvas.canvasy(ey)
+        for name, (hx, hy) in self._handles(el).items():
+            if abs(cx - hx) <= HANDLE and abs(cy - hy) <= HANDLE:
+                return name
+        return None
+
+    CURSORS = {"nw": "top_left_corner", "ne": "top_right_corner", "sw": "bottom_left_corner",
+               "se": "bottom_right_corner", "n": "top_side", "s": "bottom_side", "e": "right_side",
+               "w": "left_side"}
+
+    def _on_hover(self, e):
+        px, py = self.to_page(e.x, e.y)
+        self.coords.configure(text=f"x: {int(px)}   y: {int(py)}")
+        if self._act:
+            return
+        h = self._hit_handle(e.x, e.y)
+        if h:
+            self.canvas.configure(cursor=self.CURSORS[h])
+        elif self._hit(px, py):
+            self.canvas.configure(cursor="fleur")
+        else:
+            self.canvas.configure(cursor="arrow")
+
+    def _on_press(self, e):
+        self.canvas.focus_set()
+        h = self._hit_handle(e.x, e.y)
+        px, py = self.to_page(e.x, e.y)
+        if h:
+            el = self.sel_el()
+        else:
+            el = self._hit(px, py)
+            if not el:
+                if self.selected:
+                    self.select_none()
+                self._act = None
+                return
+            if el["id"] != self.selected:
+                self.selected = el["id"]
+                self.draw_selection()
+                self.show_props()
+        self._act = dict(mode="resize" if h else "move", handle=h, el=el, px=px, py=py,
+                         orig=(el["x"], el["y"], el["w"], el["h"]), before=self._snapshot(), changed=False)
+
+    def _on_motion(self, e):
+        a = self._act
+        if not a:
+            return
+        px, py = self.to_page(e.x, e.y)
+        dx, dy = px - a["px"], py - a["py"]
+        el = a["el"]
+        ox, oy, ow, oh = a["orig"]
+        if a["mode"] == "move":
+            nx, ny = self._snap(ox + dx), self._snap(oy + dy)
+            if (nx, ny) == (el["x"], el["y"]):
+                return
+            el["x"], el["y"] = nx, ny
+            self.hint("Moving...  (tip: arrow keys nudge, Shift+arrows nudge further)")
+        else:
+            h = a["handle"]
+            x0, y0, x1, y1 = ox, oy, ox + ow, oy + oh
+            if "w" in h:
+                x0 = min(self._snap(ox + dx), x1 - 8)
+            if "e" in h:
+                x1 = max(self._snap(ox + ow + dx), x0 + 8)
+            if "n" in h:
+                y0 = min(self._snap(oy + dy), y1 - 8)
+            if "s" in h:
+                y1 = max(self._snap(oy + oh + dy), y0 + 8)
+            keep = (e.state & 0x1) or el["type"] in ("clipart", "badge")
+            if keep and len(h) == 2 and ow and oh:  # corner + aspect lock
+                ratio = ow / oh
+                nw, nh = x1 - x0, y1 - y0
+                if nw / max(1, nh) > ratio:
+                    nw = int(nh * ratio)
+                else:
+                    nh = int(nw / ratio)
+                if "w" in h:
+                    x0 = x1 - nw
+                else:
+                    x1 = x0 + nw
+                if "n" in h:
+                    y0 = y1 - nh
+                else:
+                    y1 = y0 + nh
+            new = (int(x0), int(y0), int(x1 - x0), int(y1 - y0))
+            if new == (el["x"], el["y"], el["w"], el["h"]):
+                return
+            el["x"], el["y"], el["w"], el["h"] = new
+            self.hint("Resizing...  (hold Shift on a corner to keep the shape)")
+        a["changed"] = True
+        self.redraw_element(el)
+        self._sync_geometry(el)
+        self.coords.configure(text=f"x: {el['x']}  y: {el['y']}  {el['w']}x{el['h']}")
+
+    def _on_release(self, e):
+        a, self._act = self._act, None
+        if not a or not a["changed"]:
+            return
+        self.undo_stack.append(a["before"])
+        self.redo_stack.clear()
+        self._undo_key = None
+        old_h = self.page["height"]
+        self._grow_page(a["el"])
+        self.mark_dirty()
+        if self.page["height"] != old_h:
+            self.redraw()
+            if self.sel_el() is None:
+                self.show_props()
+        self.hint("Click an item to select it. Double-click pictures to pick a file.")
+
+    def _on_double(self, e):
+        px, py = self.to_page(e.x, e.y)
+        el = self._hit(px, py)
+        if not el:
+            return
+        self._act = None
+        if el["type"] == "image":
+            self.choose_file(el, "src", "image")
+        elif el["type"] == "music":
+            self.choose_file(el, "src", "audio")
+        elif getattr(self, "_text_widget", None) is not None:
+            w = self._text_widget
+            w.focus_set()
+            if isinstance(w, tk.Entry):
+                w.select_range(0, "end")
+
+    def _on_context(self, e):
+        px, py = self.to_page(e.x, e.y)
+        el = self._hit(px, py)
+        m = tk.Menu(self, tearoff=0, bg=GRAY, activebackground=NAVY, activeforeground=WHITE)
+        if el:
+            self.selected = el["id"]
+            self.draw_selection()
+            self.show_props()
+            m.add_command(label="Cut", command=self.cut)
+            m.add_command(label="Copy", command=self.copy)
+            m.add_command(label="Duplicate", command=self.duplicate)
+            m.add_command(label="Delete", command=self.delete_selected)
+            m.add_separator()
+            m.add_command(label="Bring to Front", command=lambda: self.restack("front"))
+            m.add_command(label="Bring Forward", command=lambda: self.restack("up"))
+            m.add_command(label="Send Backward", command=lambda: self.restack("down"))
+            m.add_command(label="Send to Back", command=lambda: self.restack("back"))
+            m.add_separator()
+            m.add_command(label="Center Horizontally", command=self.center_selected)
+            if el["type"] in ("image", "clipart", "badge"):
+                m.add_command(label="Reset to Natural Size", command=self.natural_size)
+            if self.project["pages"][1:]:
+                sub = tk.Menu(m, tearoff=0, bg=GRAY, activebackground=NAVY, activeforeground=WHITE)
+                for i, pg in enumerate(self.project["pages"]):
+                    if i != self.page_idx:
+                        sub.add_command(label=pg["title"], command=lambda i=i: self.copy_to_page(i))
+                m.add_cascade(label="Copy to Page", menu=sub)
+        else:
+            self.select_none()
+            m.add_command(label="Paste", command=lambda: self.paste(at=(px, py)),
+                          state="normal" if self.clipboard else "disabled")
+            m.add_command(label="Page Settings", command=self.select_none)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def _wheel(self, e, amount):
+        if e.state & 0x1:
+            self.canvas.xview_scroll(amount, "units")
+        else:
+            self.canvas.yview_scroll(amount, "units")
+
+    # ------------------------------------------------------------ keys
+    def _bind_keys(self):
+        def guard(fn):
+            def h(e):
+                w = self.focus_get()
+                if isinstance(w, (tk.Entry, tk.Text, tk.Spinbox, ttk.Entry, ttk.Combobox)):
+                    return None
+                fn()
+                return "break"
+            return h
+
+        b = self.bind_all
+        b("<Control-n>", lambda e: self.new_site())
+        b("<Control-o>", lambda e: self.open_site())
+        b("<Control-s>", lambda e: self.save())
+        b("<Control-S>", lambda e: self.save_as())
+        b("<Control-e>", lambda e: self.export())
+        b("<Control-q>", lambda e: self.quit_app())
+        b("<F5>", lambda e: self.preview())
+        b("<F1>", lambda e: self.show_help())
+        for k in ("<Control-plus>", "<Control-equal>", "<Control-KP_Add>"):
+            b(k, lambda e: self.zoom_step(1))
+        for k in ("<Control-minus>", "<Control-KP_Subtract>"):
+            b(k, lambda e: self.zoom_step(-1))
+        b("<Control-0>", lambda e: self.set_zoom(1.0))
+        b("<Control-z>", guard(self.undo))
+        b("<Control-y>", guard(self.redo))
+        b("<Control-Z>", guard(self.redo))
+        b("<Control-c>", guard(self.copy))
+        b("<Control-x>", guard(self.cut))
+        b("<Control-v>", guard(self.paste))
+        b("<Control-d>", guard(self.duplicate))
+        b("<Delete>", guard(self.delete_selected))
+        b("<BackSpace>", guard(self.delete_selected))
+        b("<Escape>", guard(self.select_none))
+        b("<Prior>", guard(lambda: self.restack("front")))
+        b("<Next>", guard(lambda: self.restack("back")))
+        for key, (dx, dy) in {"Left": (-1, 0), "Right": (1, 0), "Up": (0, -1), "Down": (0, 1)}.items():
+            b(f"<{key}>", guard(lambda dx=dx, dy=dy: self.nudge(dx, dy)))
+            b(f"<Shift-{key}>", guard(lambda dx=dx, dy=dy: self.nudge(dx * GRID * 2, dy * GRID * 2)))
+
+    # ------------------------------------------------------------ edit ops
+    def select_none(self):
+        self.selected = None
+        self.draw_selection()
+        self.show_props()
+
+    def nudge(self, dx, dy):
+        el = self.sel_el()
+        if not el or el.get("locked"):
+            return
+        self.push_undo(("nudge", el["id"]))
+        el["x"] += dx
+        el["y"] += dy
+        self._grow_page(el)
+        self.mark_dirty()
+        self.redraw_element(el)
+        self._sync_geometry(el)
+
+    def delete_selected(self):
+        el = self.sel_el()
+        if not el:
+            return
+        self.push_undo()
+        self.page["elements"].remove(el)
+        self.selected = None
+        self.mark_dirty()
+        self.redraw()
+        self.show_props()
+        self.hint("Deleted. (Ctrl+Z brings it back)")
+
+    def copy(self):
+        el = self.sel_el()
+        if el:
+            self.clipboard = copy.deepcopy(el)
+            self.hint("Copied. Paste with Ctrl+V - even on another page!")
+
+    def cut(self):
+        if self.sel_el():
+            self.copy()
+            self.delete_selected()
+
+    def paste(self, at=None):
+        if not self.clipboard:
+            return
+        el = copy.deepcopy(self.clipboard)
+        el["id"] = model.uid()
+        if at:
+            el["x"], el["y"] = self._snap(at[0] - el["w"] / 2), self._snap(at[1] - el["h"] / 2)
+        elif any(e["x"] == el["x"] and e["y"] == el["y"] for e in self.page["elements"]):
+            el["x"] += GRID * 2
+            el["y"] += GRID * 2
+        self.clipboard = copy.deepcopy(el)
+        self.push_undo()
+        self.page["elements"].append(el)
+        self._grow_page(el)
+        self.selected = el["id"]
+        self.mark_dirty()
+        self.redraw()
+        self.show_props()
+
+    def duplicate(self):
+        el = self.sel_el()
+        if not el:
+            return
+        new = copy.deepcopy(el)
+        new["id"] = model.uid()
+        new["x"] += GRID * 2
+        new["y"] += GRID * 2
+        self.push_undo()
+        self.page["elements"].append(new)
+        self._grow_page(new)
+        self.selected = new["id"]
+        self.mark_dirty()
+        self.redraw()
+        self.show_props()
+
+    def copy_to_page(self, idx):
+        el = self.sel_el()
+        if not el:
+            return
+        new = copy.deepcopy(el)
+        new["id"] = model.uid()
+        self.push_undo()
+        self.project["pages"][idx]["elements"].append(new)
+        self.mark_dirty()
+        self.hint(f"Copied to page '{self.project['pages'][idx]['title']}'.")
+
+    def restack(self, where):
+        el = self.sel_el()
+        if not el:
+            return
+        els = self.page["elements"]
+        i = els.index(el)
+        self.push_undo()
+        els.remove(el)
+        if where == "front":
+            els.append(el)
+        elif where == "back":
+            els.insert(0, el)
+        elif where == "up":
+            els.insert(min(len(els), i + 1), el)
+        else:
+            els.insert(max(0, i - 1), el)
+        self.mark_dirty()
+        self.redraw()
+
+    def center_selected(self):
+        el = self.sel_el()
+        if not el:
+            return
+        self.push_undo()
+        el["x"] = (int(self.page["width"]) - el["w"]) // 2
+        self.mark_dirty()
+        self.redraw_element(el)
+        self._sync_geometry(el)
+
+    def natural_size(self):
+        el = self.sel_el()
+        if not el:
+            return
+        if el["type"] == "clipart":
+            size = art.CLIPART[el["art"]][1]
+        elif el["type"] == "badge":
+            size = (88, 31)
+        else:
+            try:
+                with Image.open(el["src"]) as im:
+                    size = im.size
+            except (OSError, KeyError, AttributeError):
+                return
+            mw = int(self.page["width"])
+            if size[0] > mw:
+                size = (mw, int(size[1] * mw / size[0]))
+        self.push_undo()
+        el["w"], el["h"] = size
+        self._grow_page(el)
+        self.mark_dirty()
+        self.redraw()
+        self._sync_geometry(el)
+
+    # ------------------------------------------------------------ pages
+    def _on_page_pick(self, _e=None):
+        sel = self.page_list.curselection()
+        if sel and sel[0] != self.page_idx:
+            self.page_idx = sel[0]
+            self.selected = None
+            self.theme_var.set(self.page.get("theme", ""))
+            self.redraw()
+            self.show_props()
+            self.canvas.yview_moveto(0)
+
+    def add_page(self):
+        name = simpledialog.askstring(APP, "Name of the new page:", parent=self,
+                                      initialvalue=f"Page {len(self.project['pages']) + 1}")
+        if not name:
+            return
+        self.push_undo()
+        cur = self.page
+        page = model.new_page(name.strip() or "Page")
+        for k in ("theme", "bg_pattern", "bg_image", "bg_color", "text_color", "link_color", "vlink_color",
+                  "heading_color", "font", "effect", "width"):
+            page[k] = cur[k]
+        # bring along any nav bars so the new page is linked up straight away
+        for el in cur["elements"]:
+            if el["type"] == "navbar":
+                n = copy.deepcopy(el)
+                n["id"] = model.uid()
+                page["elements"].append(n)
+        self.project["pages"].append(page)
+        self.page_idx = len(self.project["pages"]) - 1
+        self.selected = None
+        self.mark_dirty()
+        self.refresh_all()
+        self.hint(f"Added page '{name}'. Nav Bars link to every page automatically.")
+
+    def duplicate_page(self):
+        self.push_undo()
+        page = copy.deepcopy(self.page)
+        page["id"] = model.uid()
+        page["title"] += " (copy)"
+        for el in page["elements"]:
+            el["id"] = model.uid()
+        self.project["pages"].insert(self.page_idx + 1, page)
+        self.page_idx += 1
+        self.selected = None
+        self.mark_dirty()
+        self.refresh_all()
+
+    def rename_page(self):
+        name = simpledialog.askstring(APP, "New page name:", parent=self, initialvalue=self.page["title"])
+        if name and name.strip():
+            self.push_undo()
+            self.page["title"] = name.strip()
+            self.mark_dirty()
+            self.refresh_all()
+
+    def delete_page(self):
+        if len(self.project["pages"]) == 1:
+            messagebox.showinfo(APP, "A web site needs at least one page!", parent=self)
+            return
+        if not messagebox.askyesno(APP, f"Delete the page '{self.page['title']}'?", parent=self):
+            return
+        self.push_undo()
+        del self.project["pages"][self.page_idx]
+        self.page_idx = max(0, self.page_idx - 1)
+        self.selected = None
+        self.mark_dirty()
+        self.refresh_all()
+
+    def move_page(self, d):
+        i, j = self.page_idx, self.page_idx + d
+        pages = self.project["pages"]
+        if 0 <= j < len(pages):
+            self.push_undo()
+            pages[i], pages[j] = pages[j], pages[i]
+            self.page_idx = j
+            self.mark_dirty()
+            self.refresh_all()
+            if j == 0 or i == 0:
+                self.hint("Note: the first page in the list is your home page (index.html).")
+
+    def set_theme(self, name):
+        if name not in model.THEMES:
+            return
+        self.push_undo()
+        model.apply_theme(self.page, name)
+        self.mark_dirty()
+        self.theme_var.set(name)
+        self.redraw()
+        self.show_props()
+        self.hint(f"Theme '{name}' applied to this page. (Themes > Apply to All Pages to match the rest)")
+
+    def theme_all_pages(self):
+        self.push_undo()
+        cur = self.page
+        for p in self.project["pages"]:
+            for k in ("theme", "bg_pattern", "bg_image", "bg_color", "text_color", "link_color", "vlink_color",
+                      "heading_color", "font", "effect"):
+                p[k] = cur[k]
+        self.mark_dirty()
+        self.hint("All pages now share this page's look.")
+
+    # ------------------------------------------------------------ properties panel
+    def show_props(self):
+        self._loading = True
+        inner = self.props.inner
+        for w in inner.winfo_children():
+            w.destroy()
+        self._geom_vars = {}
+        self._text_widget = None
+        self._prop_imgs = []
+        el = self.sel_el()
+        if el:
+            spec = model.ELEMENTS[el["type"]]
+            self.props_title.winfo_children()[0].configure(text=f" Properties - {spec['label']}")
+            tk.Label(inner, text=spec["hint"], bg=GRAY, fg="#404040", wraplength=280, justify="left").grid(
+                row=0, column=0, columnspan=2, sticky="w", padx=4, pady=(4, 2))
+            schema = spec["schema"] + model.GEOMETRY_SCHEMA
+            target = el
+        else:
+            self.props_title.winfo_children()[0].configure(text=" Page Settings")
+            tk.Label(inner, text="Click an item on the page to change it.\nThese settings are for the whole page.",
+                     bg=GRAY, fg="#404040", justify="left").grid(row=0, column=0, columnspan=2, sticky="w",
+                                                                   padx=4, pady=(4, 2))
+            schema = model.PAGE_SCHEMA
+            target = self.page
+        row = 1
+        for key, kind, label, opts in schema:
+            if key == "x":
+                tk.Frame(inner, height=2, bd=1, relief="sunken").grid(row=row, column=0, columnspan=2,
+                                                                      sticky="ew", pady=6, padx=4)
+                row += 1
+            self._prop_row(inner, row, target, key, kind, label, opts)
+            row += 1
+        if el:
+            tk.Frame(inner, height=2, bd=1, relief="sunken").grid(row=row, column=0, columnspan=2, sticky="ew",
+                                                                  pady=6, padx=4)
+            row += 1
+            bar = tk.Frame(inner, bg=GRAY)
+            bar.grid(row=row, column=0, columnspan=2, sticky="w", padx=4)
+            for txt, cmd in [("Front", lambda: self.restack("front")), ("Back", lambda: self.restack("back")),
+                             ("Centre", self.center_selected), ("Copy", self.duplicate),
+                             ("Delete", self.delete_selected)]:
+                bevel_button(bar, txt, cmd).pack(side="left", padx=1)
+        inner.columnconfigure(1, weight=1)
+        self.props.top()
+        self._loading = False
+
+    def _prop_row(self, parent, row, target, key, kind, label, opts):
+        tk.Label(parent, text=label + ":", bg=GRAY, anchor="e").grid(row=row, column=0, sticky="ne", padx=(4, 4),
+                                                                     pady=3)
+        cell = tk.Frame(parent, bg=GRAY)
+        cell.grid(row=row, column=1, sticky="ew", padx=(0, 6), pady=2)
+        val = target.get(key)
+
+        def setter(v):
+            self.set_prop(target, key, v)
+
+        if kind == "text":
+            var = tk.StringVar(value=val or "")
+            e = tk.Entry(cell, textvariable=var, bg=WHITE, relief="sunken", bd=2)
+            e.pack(fill="x")
+            var.trace_add("write", lambda *a: setter(var.get()))
+            if key in ("text", "title") and self._text_widget is None:
+                self._text_widget = e
+
+        elif kind == "multiline":
+            self._rich_editor(cell, target)
+
+        elif kind == "int":
+            lo, hi = opts
+            var = tk.StringVar(value=str(val))
+            s = tk.Spinbox(cell, from_=lo, to=hi, textvariable=var, width=8, bg=WHITE, relief="sunken", bd=2)
+            s.pack(side="left")
+
+            def on_int(*a):
+                try:
+                    v = int(var.get())
+                except ValueError:
+                    return
+                setter(max(lo, min(hi, v)))
+            var.trace_add("write", on_int)
+            if key in ("x", "y", "w", "h"):
+                self._geom_vars[key] = var
+
+        elif kind == "bool":
+            var = tk.BooleanVar(value=bool(val))
+            tk.Checkbutton(cell, variable=var, bg=GRAY, activebackground=GRAY,
+                           command=lambda: setter(var.get())).pack(side="left")
+
+        elif kind in ("choice", "font", "theme"):
+            if kind == "font":
+                values = model.FONTS if target is not self.page else model.FONTS[1:]
+                shown = val or "(theme default)"
+            elif kind == "theme":
+                values = list(model.THEMES)
+                shown = val
+            else:
+                values, shown = opts, str(val)
+            var = tk.StringVar(value=shown)
+            cb = ttk.Combobox(cell, textvariable=var, values=values, state="readonly")
+            cb.pack(fill="x")
+
+            def on_choice(_e=None):
+                v = var.get()
+                if kind == "font" and v == "(theme default)":
+                    v = ""
+                if kind == "theme":
+                    self.after_idle(lambda: self.set_theme(v))
+                    return
+                if key == "width":
+                    v = str(v)
+                setter(v)
+            cb.bind("<<ComboboxSelected>>", on_choice)
+
+        elif kind == "color":
+            self._color_row(cell, target, key, val, opts)
+
+        elif kind in ("image", "audio"):
+            top = tk.Frame(cell, bg=GRAY)
+            top.pack(fill="x")
+            tk.Label(top, text=os.path.basename(val) if val else "(none)", bg=WHITE, relief="sunken", bd=2,
+                     anchor="w", width=14).pack(side="left", fill="x", expand=True)
+            bevel_button(top, "Browse...", lambda: self.choose_file(target, key, kind)).pack(side="left", padx=2)
+            bevel_button(top, "x", lambda: self.set_prop(target, key, "", rebuild=True), tip="Remove").pack(
+                side="left")
+            if kind == "image" and target is not self.page and val:
+                bevel_button(cell, "Use picture's real size", self.natural_size).pack(anchor="w", pady=(2, 0))
+
+        elif kind == "link":
+            self._link_row(cell, target, key, val)
+
+        elif kind in ("clipart", "badge", "background"):
+            if kind == "clipart":
+                items = [(k, art.clipart(k)[0][0], v[0]) for k, v in art.CLIPART.items()]
+                cols, size = 4, (40, 40)
+            elif kind == "badge":
+                items = [(k, art.badge_image(k), f"{v[0].title()} {v[1]}") for k, v in art.BADGES.items()]
+                cols, size = 2, (88, 31)
+            else:
+                items = []
+                for k, lbl in art.BACKGROUNDS.items():
+                    tile = art.background(k)
+                    img = Image.new("RGB", (40, 30), target.get("bg_color", "#ffffff"))
+                    if tile:
+                        for x in range(0, 40, tile.width):
+                            for y in range(0, 30, tile.height):
+                                img.paste(tile, (x, y))
+                    items.append((k, img, lbl))
+                cols, size = 4, (40, 30)
+            self._image_grid(cell, items, val, cols, size, lambda k: self._pick_art(target, key, kind, k))
+
+    def _image_grid(self, parent, items, current, cols, size, on_pick):
+        for i, (k, img, tip) in enumerate(items):
+            im = img.copy()
+            im.thumbnail(size)
+            ph = ImageTk.PhotoImage(im)
+            self._prop_imgs.append(ph)
+            b = tk.Button(parent, image=ph, bg=NAVY if k == current else GRAY, relief="sunken" if k == current
+                          else "raised", bd=2, command=lambda k=k: on_pick(k), highlightthickness=0,
+                          activebackground="#d4d0c8")
+            b.grid(row=i // cols, column=i % cols, padx=1, pady=1)
+            Tooltip(b, tip)
+
+    def _pick_art(self, target, key, kind, value):
+        if kind == "background":
+            self.push_undo()
+            target["bg_pattern"] = value
+            target["bg_image"] = ""
+            target["theme"] = "(custom)"
+            self.mark_dirty()
+            self.redraw()
+            self.after_idle(self.show_props)
+            return
+        self.push_undo()
+        if kind == "clipart" and target.get("art") != value:
+            ow, oh = art.CLIPART[target["art"]][1]
+            scale = max(0.25, target["w"] / ow)
+            nw, nh = art.CLIPART[value][1]
+            target["w"], target["h"] = int(nw * scale), int(nh * scale)
+        target[key] = value
+        self.mark_dirty()
+        self.redraw_element(target)
+        self.after_idle(self.show_props)
+
+    def _color_row(self, cell, target, key, val, opts):
+        page = self.page
+        fallback = {"color": page["text_color"]}.get(key)
+        if target is not page and key == "color" and target["type"] == "heading":
+            fallback = page["heading_color"]
+        if target is not page and key == "color" and target["type"] in ("link", "email"):
+            fallback = page["link_color"]
+        var = tk.StringVar(value=val or "")
+        sw = tk.Label(cell, width=3, relief="sunken", bd=2, cursor="hand2")
+        sw.pack(side="left")
+
+        def paint():
+            v = var.get()
+            col = v if v else (fallback if opts == "theme" else None)
+            try:
+                sw.configure(bg=col or GRAY, text="" if col else "none", fg="#000000")
+            except tk.TclError:
+                sw.configure(bg=GRAY, text="?")
+        paint()
+        e = tk.Entry(cell, textvariable=var, width=9, bg=WHITE, relief="sunken", bd=2)
+        e.pack(side="left", padx=2)
+
+        def on_write(*a):
+            v = var.get().strip()
+            if v and not self._valid_color(v):
+                return
+            paint()
+            self.set_prop(target, key, v)
+        var.trace_add("write", on_write)
+
+        def pick(_e=None):
+            res = colorchooser.askcolor(color=var.get() or fallback or "#ffffff", parent=self,
+                                        title="Pick a colour")
+            if res and res[1]:
+                var.set(res[1])
+        sw.bind("<Button-1>", pick)
+        bevel_button(cell, "Pick...", pick).pack(side="left")
+        if opts in ("theme", "none"):
+            bevel_button(cell, "x", lambda: var.set(""),
+                         tip="Use theme colour" if opts == "theme" else "No colour (see-through)").pack(side="left",
+                                                                                                        padx=1)
+        # quick web-safe swatches
+        quick = tk.Frame(cell, bg=GRAY)
+        quick.pack(side="bottom", anchor="w", pady=(2, 0), before=sw)
+        for col in ["#000000", "#ffffff", "#ff0000", "#ffff00", "#00ff00", "#00ffff", "#0000ff", "#ff00ff",
+                    "#ff8000", "#800080", "#008000", "#000080", "#808080", "#c0c0c0"]:
+            q = tk.Label(quick, bg=col, width=1, relief="raised", bd=1, cursor="hand2")
+            q.pack(side="left")
+            q.bind("<Button-1>", lambda e, col=col: var.set(col))
+
+    def _valid_color(self, v):
+        try:
+            self.winfo_rgb(v)
+            return True
+        except tk.TclError:
+            return False
+
+    def _link_choices(self):
+        return ["(nothing)"] + [f"Page: {p['title']}" for p in self.project["pages"]] + ["http://", "mailto:"]
+
+    def _link_to_display(self, v):
+        if not v:
+            return "(nothing)"
+        if v.startswith("page:"):
+            for p in self.project["pages"]:
+                if p["id"] == v[5:]:
+                    return f"Page: {p['title']}"
+            return "(nothing)"
+        return v
+
+    def _link_from_display(self, v):
+        v = v.strip()
+        if v == "(nothing)":
+            return ""
+        if v.startswith("Page: "):
+            for p in self.project["pages"]:
+                if p["title"] == v[6:]:
+                    return "page:" + p["id"]
+        return v
+
+    def _link_row(self, cell, target, key, val):
+        var = tk.StringVar(value=self._link_to_display(val))
+        cb = ttk.Combobox(cell, textvariable=var, values=self._link_choices())
+        cb.pack(fill="x")
+        tk.Label(cell, text="Pick a page, or type a web address", bg=GRAY, fg="#404040",
+                 font=("DejaVu Sans", 8)).pack(anchor="w")
+        var.trace_add("write", lambda *a: self.set_prop(target, key, self._link_from_display(var.get())))
+
+    # ---- formatted-text editor (B / I / U / Link)
+    def _rich_editor(self, cell, target):
+        bar = tk.Frame(cell, bg=GRAY)
+        bar.pack(fill="x", pady=(0, 2))
+        base = ("DejaVu Sans", 10)
+        t = tk.Text(cell, height=7, width=24, wrap="word", bg=WHITE, relief="sunken", bd=2, undo=True,
+                    font=base, exportselection=False)
+        t.tag_configure("u", underline=True)
+        t.tag_configure("f_b", font=base + ("bold",))
+        t.tag_configure("f_i", font=base + ("italic",))
+        t.tag_configure("f_bi", font=base + ("bold", "italic"))
+        t.tag_configure("sel", background=NAVY, foreground=WHITE)
+        t.tag_raise("sel")
+
+        def link_tag(target_url):
+            name = "L:" + target_url.replace(" ", "%20")
+            t.tag_configure(name, foreground="#0000ee", underline=True)
+            return name
+
+        for text, st in model.rich_runs(target):
+            tags = [k for k in ("b", "i", "u") if st.get(k)]
+            if st.get("link"):
+                tags.append(link_tag(st["link"]))
+            t.insert("end", text, tuple(tags))
+        t.edit_reset()
+        t.pack(fill="x")
+
+        def runs():
+            active, out = [], []
+            for kind, value, _idx in t.dump("1.0", "end-1c", tag=True, text=True):
+                if kind == "tagon":
+                    active.append(value)
+                elif kind == "tagoff" and value in active:
+                    active.remove(value)
+                elif kind == "text":
+                    st = {k: 1 for k in ("b", "i", "u") if k in active}
+                    for tg in active:
+                        if tg.startswith("L:"):
+                            st["link"] = tg[2:]
+                    if out and out[-1][1] == st:
+                        out[-1][0] += value
+                    else:
+                        out.append([value, st])
+            return out
+
+        def refresh():
+            for tg in ("f_b", "f_i", "f_bi"):
+                t.tag_remove(tg, "1.0", "end")
+            pos = 0
+            for text, st in runs():
+                n = len(text)
+                if st.get("b") or st.get("i"):
+                    tg = "f_" + ("b" if st.get("b") else "") + ("i" if st.get("i") else "")
+                    t.tag_add(tg, f"1.0+{pos}c", f"1.0+{pos + n}c")
+                pos += n
+
+        def commit():
+            if self._loading:
+                return
+            plain = t.get("1.0", "end-1c")
+            r = runs()
+            rich = r if any(st for _, st in r) else []
+            if target.get("text") == plain and (target.get("rich") or []) == rich:
+                return
+            self.push_undo((id(target), "rich"))
+            target["text"] = plain
+            target["rich"] = rich
+            self.mark_dirty()
+            self.redraw_element(target)
+
+        def selection():
+            r = t.tag_ranges("sel")
+            if not r:
+                self.hint("First highlight some words in the text box, then press B, I, U or Link.")
+                return None
+            return t.index(r[0]), t.index(r[1])
+
+        def toggle(tag):
+            sel = selection()
+            if not sel:
+                return "break"
+            s, e = sel
+            n = len(t.get(s, e))
+            has = all(tag in t.tag_names(f"{s}+{i}c") for i in range(n))
+            (t.tag_remove if has else t.tag_add)(tag, s, e)
+            refresh()
+            commit()
+            return "break"
+
+        def link():
+            sel = selection()
+            if not sel:
+                return "break"
+            s, e = sel
+            current = ""
+            for tg in t.tag_names(s):
+                if tg.startswith("L:"):
+                    current = tg[2:]
+            res = self._ask_link(current)
+            if res is None:
+                return "break"
+            for tg in t.tag_names():
+                if tg.startswith("L:"):
+                    t.tag_remove(tg, s, e)
+            if res:
+                t.tag_add(link_tag(res), s, e)
+            refresh()
+            commit()
+            return "break"
+
+        def plain():
+            sel = selection()
+            if not sel:
+                return
+            for tg in t.tag_names():
+                if tg in ("b", "i", "u") or tg.startswith("L:"):
+                    t.tag_remove(tg, *sel)
+            refresh()
+            commit()
+
+        for txt, fnt, cmd, tip in [("B", ("DejaVu Serif", 10, "bold"), lambda: toggle("b"), "Bold (Ctrl+B)"),
+                                   ("I", ("DejaVu Serif", 10, "italic"), lambda: toggle("i"), "Italic (Ctrl+I)"),
+                                   ("U", ("DejaVu Serif", 10, "underline"), lambda: toggle("u"),
+                                    "Underline (Ctrl+U)"),
+                                   ("Link...", UI_FONT, link, "Make the highlighted words a link (Ctrl+K)"),
+                                   ("Plain", UI_FONT, plain, "Remove formatting from the highlighted words")]:
+            b = bevel_button(bar, txt, cmd, tip=tip)
+            b.configure(font=fnt, padx=4 if len(txt) == 1 else 6)
+            b.pack(side="left", padx=1)
+        t.bind("<Control-b>", lambda e: toggle("b"))
+        t.bind("<Control-i>", lambda e: toggle("i"))
+        t.bind("<Control-u>", lambda e: toggle("u"))
+        t.bind("<Control-k>", lambda e: link())
+        t.bind("<KeyRelease>", lambda e: (refresh(), commit()) if e.keysym not in (
+            "Shift_L", "Shift_R", "Control_L", "Control_R", "Left", "Right", "Up", "Down") else None)
+        t.bind("<<Paste>>", lambda e: self.after_idle(lambda: (refresh(), commit())))
+        t.bind("<<Cut>>", lambda e: self.after_idle(lambda: (refresh(), commit())))
+        refresh()
+        tk.Label(cell, text="Highlight words, then press B / I / U / Link", bg=GRAY, fg="#404040",
+                 font=("DejaVu Sans", 8), wraplength=190, justify="left").pack(anchor="w")
+        self._text_widget = t
+
+    def _ask_link(self, current=""):
+        """Small dialog: returns a link target, "" to remove the link, or None if cancelled."""
+        win = tk.Toplevel(self)
+        win.title("Make a Link")
+        win.configure(bg=GRAY)
+        win.transient(self)
+        win.resizable(False, False)
+        title_bar(win, "Make a Link").pack(fill="x")
+        body = tk.Frame(win, bg=GRAY)
+        body.pack(padx=10, pady=8)
+        tk.Label(body, text="Link the highlighted words to a page, or type a web address\n"
+                            "(like http://www.example.com or mailto:me@example.com):",
+                 bg=GRAY, justify="left").pack(anchor="w")
+        var = tk.StringVar(value=self._link_to_display(current) if current else "http://")
+        cb = ttk.Combobox(body, textvariable=var, values=self._link_choices()[1:], width=44)
+        cb.pack(fill="x", pady=6)
+        cb.focus_set()
+        cb.selection_range(0, "end")
+        result = {"v": None}
+
+        def ok(_e=None):
+            v = self._link_from_display(var.get())
+            result["v"] = "" if v in ("http://", "https://", "mailto:") else v
+            win.destroy()
+
+        def remove():
+            result["v"] = ""
+            win.destroy()
+        row = tk.Frame(win, bg=GRAY)
+        row.pack(pady=(0, 8))
+        bevel_button(row, "OK", ok, width=8).pack(side="left", padx=3)
+        if current:
+            bevel_button(row, "Remove Link", remove).pack(side="left", padx=3)
+        bevel_button(row, "Cancel", win.destroy, width=8).pack(side="left", padx=3)
+        cb.bind("<Return>", ok)
+        win.bind("<Escape>", lambda e: win.destroy())
+        win.update_idletasks()
+        win.geometry(f"+{self.winfo_rootx() + self.winfo_width() // 2 - win.winfo_width() // 2}"
+                     f"+{self.winfo_rooty() + 200}")
+        win.grab_set()
+        self.wait_window(win)
+        return result["v"]
+
+    def _sync_geometry(self, el):
+        if not self._geom_vars or self.sel_el() is not el:
+            return
+        self._loading = True
+        for k, var in self._geom_vars.items():
+            if var.get() != str(el[k]):
+                var.set(str(el[k]))
+        self._loading = False
+
+    def set_prop(self, target, key, value, rebuild=False):
+        if self._loading or target.get(key) == value:
+            return
+        self.push_undo((id(target), key))
+        target[key] = value
+        self.mark_dirty()
+        if target is self.page:
+            if key in ("bg_pattern", "bg_image", "bg_color", "text_color", "link_color", "vlink_color",
+                       "heading_color", "font"):
+                if key in ("bg_pattern", "bg_image", "bg_color"):
+                    target["theme"] = "(custom)"
+                    self.theme_var.set("(custom)")
+            if key == "title":
+                self._refresh_pages()
+            self.redraw()
+        else:
+            if key in ("x", "y", "w", "h"):
+                old_h = self.page["height"]
+                self._grow_page(target)
+                if self.page["height"] != old_h:
+                    self.redraw()
+                    return
+            self.redraw_element(target)
+            if key in ("text", "label", "name", "art", "preset", "src"):
+                self._update_layer_name(target)
+        if rebuild:
+            self.after_idle(self.show_props)
+
+    def choose_file(self, target, key, kind):
+        if kind == "image":
+            path = ask_open(self, "Choose a picture", "Pictures",
+                            ["*.png", "*.gif", "*.jpg", "*.jpeg", "*.bmp", "*.webp", "*.PNG", "*.GIF", "*.JPG",
+                             "*.JPEG"], self.recent_dir)
+        else:
+            path = ask_open(self, "Choose a music file", "Music",
+                            ["*.mid", "*.midi", "*.mp3", "*.ogg", "*.wav", "*.MID", "*.MP3"], self.recent_dir)
+        if not path:
+            return
+        self.recent_dir = os.path.dirname(path)
+        self._save_settings()
+        if target is not self.page and kind == "image" and not target.get("src"):
+            # first picture: size the element to match the picture's shape
+            try:
+                with Image.open(path) as im:
+                    w, h = im.size
+                maxw = min(int(self.page["width"]), 400)
+                if w > maxw:
+                    w, h = maxw, int(h * maxw / w)
+                self.push_undo()
+                target["w"], target["h"] = max(8, w), max(8, h)
+            except OSError:
+                messagebox.showerror(APP, "Sorry, that file doesn't look like a picture.", parent=self)
+                return
+        self.push_undo()
+        target[key] = path
+        if target is self.page:
+            target["theme"] = "(custom)"
+        self.mark_dirty()
+        if target is self.page:
+            self.redraw()
+        else:
+            self._grow_page(target)
+            self.redraw()
+        self.after_idle(self.show_props)
+
+    # ------------------------------------------------------------ files
+    def _confirm_discard(self):
+        if not self.dirty:
+            return True
+        r = messagebox.askyesnocancel(APP, "Save changes to your site first?", parent=self)
+        if r is None:
+            return False
+        if r:
+            return self.save()
+        return True
+
+    def new_site(self, sample=False):
+        if not self._confirm_discard():
+            return
+        self.project = model.new_project(sample=sample)
+        self.page_idx, self.selected, self.path = 0, None, None
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self.mark_dirty(False)
+        self.refresh_all()
+
+    def open_site(self):
+        if not self._confirm_discard():
+            return
+        path = ask_open(self, "Open a WebMaker site", "WebMaker sites", ["*" + EXT], self.recent_dir)
+        if path:
+            self.open_path(path)
+
+    def open_path(self, path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                proj = json.load(fh)
+            if not proj.get("pages"):
+                raise ValueError("no pages")
+            self.project = model.ensure_defaults(proj)
+        except (OSError, ValueError, KeyError, TypeError) as ex:
+            messagebox.showerror(APP, f"Couldn't open that file:\n{ex}", parent=self)
+            return
+        self.path = os.path.abspath(path)
+        self.recent_dir = os.path.dirname(self.path)
+        self._save_settings()
+        self.page_idx, self.selected = 0, None
+        self.undo_stack.clear()
+        self.redo_stack.clear()
+        self.mark_dirty(False)
+        self.refresh_all()
+        self.hint(f"Opened {os.path.basename(path)}")
+
+    def save(self):
+        if not self.path:
+            return self.save_as()
+        try:
+            tmp = self.path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(self.project, fh, indent=1)
+            os.replace(tmp, self.path)
+        except OSError as ex:
+            messagebox.showerror(APP, f"Couldn't save:\n{ex}", parent=self)
+            return False
+        self.mark_dirty(False)
+        self.hint(f"Saved {self.path}")
+        return True
+
+    def save_as(self):
+        default = model.slug(self.project["pages"][0]["title"]) + EXT
+        path = ask_save(self, "Save your site", default, EXT, self.recent_dir)
+        if not path:
+            return False
+        self.path = path
+        self.recent_dir = os.path.dirname(path)
+        self._save_settings()
+        return self.save()
+
+    def preview(self):
+        out = os.path.join(CACHE_DIR, "preview")
+        try:
+            if os.path.isdir(out):
+                shutil.rmtree(out)
+            _, files, warnings = export.export_site(self.project, out)
+        except Exception as ex:
+            messagebox.showerror(APP, f"Preview failed:\n{ex}", parent=self)
+            return
+        target = os.path.join(out, files[self.page["id"]])
+        self._open_browser(target)
+        self.hint("Opened a preview in your web browser." + (" (some files were missing)" if warnings else ""))
+
+    def _open_browser(self, path):
+        url = "file://" + path
+        if shutil.which("xdg-open"):
+            subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            webbrowser.open(url)
+
+    def export(self):
+        base = ask_dir(self, "Choose a folder to put your web site in", self.recent_dir)
+        if not base:
+            return
+        name = model.slug(self.project["pages"][0]["title"]) + "-site"
+        out = base
+        if os.listdir(base):
+            out = os.path.join(base, name)
+            if os.path.exists(out) and not messagebox.askyesno(
+                    APP, f"The folder\n{out}\nalready exists. Replace the web pages in it?", parent=self):
+                return
+        try:
+            index, files, warnings = export.export_site(self.project, out)
+        except Exception as ex:
+            messagebox.showerror(APP, f"Export failed:\n{ex}", parent=self)
+            return
+        self.recent_dir = base
+        self._save_settings()
+        msg = (f"Your web site is ready!\n\n{out}\n\n{len(files)} page(s) made. Upload everything in that "
+               f"folder to any web host (Neocities, a free host, your ISP's space...).")
+        if warnings:
+            msg += "\n\nWarnings:\n" + "\n".join(warnings[:8])
+        msg += "\n\nOpen it in your web browser now?"
+        if messagebox.askyesno(APP, msg, parent=self):
+            self._open_browser(index)
+        self.hint(f"Exported to {out}")
+
+    def quit_app(self):
+        if self._confirm_discard():
+            self._save_settings()
+            self.destroy()
+
+    # ------------------------------------------------------------ help
+    def show_help(self):
+        win = tk.Toplevel(self)
+        win.title("How to use WebMaker 98")
+        win.configure(bg=GRAY)
+        win.geometry("560x520")
+        title_bar(win, "How to use WebMaker 98").pack(fill="x")
+        t = tk.Text(win, wrap="word", bg="#ffffe1", relief="sunken", bd=2, padx=10, pady=8,
+                    font=("DejaVu Sans", 10))
+        t.pack(fill="both", expand=True, padx=6, pady=6)
+        t.insert("1.0", HELP_TEXT)
+        t.configure(state="disabled")
+        bevel_button(win, "OK", win.destroy, width=10).pack(pady=(0, 8))
+
+    def show_about(self):
+        messagebox.showinfo("About", "WebMaker 98\n\nBuild a totally radical 90s home page\n"
+                                     "without writing a single <TAG>.\n\nBest viewed at 800x600.", parent=self)
+
+
+HELP_TEXT = """\
+ADDING THINGS
+  * Drag anything from the Toolbox (left) onto your page. Or just click it to drop it in the middle.
+  * The Clip Art tab has animated GIFs and 88x31 badges. The Backgrounds tab has tiled patterns -
+    drag one onto the page.
+
+CHANGING THINGS
+  * Click an item to select it. Its settings appear on the right - text, colours, fonts, links...
+  * Drag an item to move it. Drag the little blue squares to resize it
+    (hold Shift on a corner to keep its shape).
+  * Double-click a Picture or Music box to choose a file.
+  * In a Text or Box, highlight some words and press B, I, U or Link (or Ctrl+B / I / U / K).
+  * Right-click an item for more: front/back, copy to another page, etc.
+  * Click on empty page space to see the Page Settings: title, theme, colours, mouse effects.
+
+KEYBOARD
+  Arrow keys nudge (Shift = further)   Del deletes   Ctrl+D duplicates
+  Ctrl+C / Ctrl+V copy & paste         Ctrl+Z undo   Ctrl+Y redo
+  PgUp / PgDn bring to front / send to back          F5 preview
+
+ZOOM
+  * Use the Zoom - / + buttons, Ctrl+mouse wheel, or Ctrl++ / Ctrl+- (Ctrl+0 = 100%).
+    View > Fit Page Width makes the whole page fit the window.
+
+LAYERS (bottom right)
+  * Every item on the page is a layer. The top of the list is in front.
+  * Drag layers up and down to change what's in front. Click one to select it.
+  * The eye hides a layer (hidden layers are left out of your web site too).
+  * The padlock locks a layer so you can't move it by accident.
+  * Double-click a layer to give it a name.
+
+MY LIBRARY
+  * Library > Add Folder... (or the "+ Add a folder" buttons at the bottom of the Clip Art and
+    Backgrounds tabs) adds a folder from your computer. Its pictures, GIFs or textures then
+    show up in the toolbox, ready to drag onto your page.
+  * Things you use from GifCities and Texture Station are saved there automatically too.
+
+FROM THE WEB
+  * "Find GIFs" searches GifCities - millions of animated GIFs saved from GeoCities by the
+    Internet Archive. Drag one onto the page (or onto a Picture to swap it).
+  * "Textures" browses Texture Station's classic tiling backgrounds. Drag one onto the page.
+  * Downloaded pictures are kept in ~/.local/share/webmaker98/library.
+
+PAGES
+  * Use the Pages list (bottom left) to add pages. The first page is your home page (index.html).
+  * A Nav Bar automatically links to every page. Links and Buttons can point to any page
+    or to a web address.
+
+PUBLISHING
+  * File > Save keeps your project (.wm98) so you can work on it later.
+  * Preview (F5) shows the page in your real web browser.
+  * Export Site writes plain HTML pages + an images folder. Upload the whole folder to any
+    web host and you're on the information superhighway!
+
+NOTE: Hit counters show the number you type in (a plain web site can't count visitors by itself),
+and browsers may wait for a click before playing music.
+"""
+
+
+def main():
+    path = sys.argv[1] if len(sys.argv) > 1 else None
+    app = App(path)
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    main()
