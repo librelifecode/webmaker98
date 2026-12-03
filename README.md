@@ -102,6 +102,20 @@ music). Upload the whole folder to any static host, such as Neocities, GitHub Pa
 Projects save as `.wm98` files, which are JSON. Pictures are linked by their path on disk, so keep your
 picture files where they are.
 
+## Making a release
+
+Write the release notes in a Markdown file, then run:
+
+```
+packaging/release.sh 1.0.1 notes.md
+```
+
+This sets the version, commits it, tags it and pushes. GitHub then checks the code, builds the
+`.deb`, publishes the release, and updates the APT repository, so `apt upgrade` finds the new
+version a couple of minutes later. Versions like `1.1.0-beta.1` become pre-releases: they're on
+the Releases page but not in the APT repository. Run the Release workflow from the Actions tab
+for a dry run that only builds the `.deb`.
+
 ## License
 
 WebMaker 98 is free software, released under the

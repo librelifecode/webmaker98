@@ -1,12 +1,12 @@
 # Rebuilds the APT repository on GitHub Pages (https://librelifecode.github.io/webmaker98/)
-# whenever a release is published, from the .deb files attached to every full (non-beta) release.
+# from the .deb files attached to every full (non-beta) release. release.yml starts this on
+# main after each tagged release (only main may deploy to Pages); you can also run it by hand
+# from the Actions tab.
 # Needs: the repository secret APT_SIGNING_KEY (the armored private signing key), and
 # Settings > Pages > Source set to "GitHub Actions".
 name: Publish APT repository
 
 on:
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
