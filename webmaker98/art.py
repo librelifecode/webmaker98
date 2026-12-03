@@ -144,6 +144,8 @@ BACKGROUNDS = {
     "rainbow": "Rainbow stripes",
     "flowers": "Flower power",
     "tiedye": "Tie-dye",
+    "xmas": "Christmas snowflakes and trees",
+    "halloween": "Halloween pumpkins and bats",
 }
 
 
@@ -211,6 +213,74 @@ def _bg_hearts():
     _heart(d, 36, 36, 14, (230, 40, 120))
     _sparkle(d, 36, 12, 2, (255, 255, 255))
     _sparkle(d, 12, 36, 2, (255, 255, 255))
+    return img
+
+
+def _snowflake(d, x, y, r, color):
+    for k in range(6):
+        a = math.pi / 3 * k
+        ex, ey = x + r * math.cos(a), y + r * math.sin(a)
+        d.line((x, y, ex, ey), fill=color)
+        for side in (-1, 1):  # little branches
+            mx, my = x + r * 0.6 * math.cos(a), y + r * 0.6 * math.sin(a)
+            b = a + side * math.pi / 4
+            d.line((mx, my, mx + r * 0.35 * math.cos(b), my + r * 0.35 * math.sin(b)), fill=color)
+
+
+def _bg_xmas():
+    s = 72
+    img = Image.new("RGB", (s, s), (0, 70, 32))
+    d = ImageDraw.Draw(img)
+    _snowflake(d, 18, 18, 9, (255, 255, 255))
+    _snowflake(d, 56, 50, 6, (220, 240, 255))
+    # a little tree with a star and baubles
+    tx, ty = 52, 8
+    d.polygon([(tx, ty + 4), (tx - 10, ty + 20), (tx + 10, ty + 20)], fill=(30, 150, 60))
+    d.polygon([(tx, ty + 10), (tx - 13, ty + 28), (tx + 13, ty + 28)], fill=(30, 150, 60))
+    d.rectangle((tx - 2, ty + 28, tx + 2, ty + 32), fill=(110, 60, 20))
+    _sparkle(d, tx, ty + 3, 3, (255, 215, 0))
+    for bx, by, c in [(tx - 4, ty + 17, (230, 30, 30)), (tx + 5, ty + 24, (255, 215, 0)),
+                      (tx - 6, ty + 25, (80, 160, 255))]:
+        d.ellipse((bx - 1, by - 1, bx + 2, by + 2), fill=c)
+    # a candy cane
+    cx, cy = 16, 44
+    d.arc((cx, cy, cx + 10, cy + 10), 180, 360, fill=(255, 255, 255), width=3)
+    d.line((cx + 9, cy + 5, cx + 9, cy + 22), fill=(255, 255, 255), width=3)
+    for yy in range(cy + 7, cy + 22, 5):
+        d.line((cx + 8, yy, cx + 10, yy + 2), fill=(220, 20, 20), width=2)
+    d.arc((cx, cy, cx + 10, cy + 10), 220, 260, fill=(220, 20, 20), width=3)
+    for x, y in [(36, 30), (6, 66), (66, 30), (40, 64), (30, 6)]:
+        d.point((x, y), fill=(255, 255, 255))
+    return img
+
+
+def _bg_halloween():
+    s = 80
+    img = Image.new("RGB", (s, s), (45, 12, 70))
+    d = ImageDraw.Draw(img)
+    # jack-o'-lantern
+    px, py = 22, 52
+    for dx in (-8, 8, 0):
+        d.ellipse((px + dx - 9, py - 11, px + dx + 9, py + 11), fill=(255, 120, 0), outline=(190, 70, 0))
+    d.rectangle((px - 1, py - 15, px + 2, py - 10), fill=(40, 120, 30))
+    d.polygon([(px - 8, py - 2), (px - 4, py - 7), (px - 1, py - 2)], fill=(255, 230, 60))
+    d.polygon([(px + 2, py - 2), (px + 5, py - 7), (px + 9, py - 2)], fill=(255, 230, 60))
+    d.polygon([(px - 9, py + 3), (px - 5, py + 6), (px - 2, py + 3), (px + 1, py + 6), (px + 4, py + 3),
+               (px + 7, py + 6), (px + 10, py + 3), (px + 6, py + 9), (px - 5, py + 9)], fill=(255, 230, 60))
+    # bats
+    for bx, by, k in [(56, 16, 1.0), (62, 58, 0.7)]:
+        wing = [(bx, by), (bx - 6 * k, by - 5 * k), (bx - 10 * k, by - 2 * k), (bx - 14 * k, by - 6 * k),
+                (bx - 14 * k, by + 2 * k), (bx - 9 * k, by + 1 * k), (bx - 5 * k, by + 4 * k)]
+        d.polygon(wing, fill=(0, 0, 0))
+        d.polygon([(2 * bx - x, y) for x, y in wing], fill=(0, 0, 0))
+        d.ellipse((bx - 2.5 * k, by - 3 * k, bx + 2.5 * k, by + 4 * k), fill=(0, 0, 0))
+        d.point((bx - 1, by - 1), fill=(255, 60, 0))
+        d.point((bx + 1, by - 1), fill=(255, 60, 0))
+    # a moon sliver and stars
+    d.ellipse((6, 4, 20, 18), fill=(255, 245, 190))
+    d.ellipse((10, 2, 24, 16), fill=(45, 12, 70))
+    for x, y in [(40, 40), (72, 34), (44, 74), (30, 26), (76, 76)]:
+        d.point((x, y), fill=(200, 180, 255))
     return img
 
 
@@ -885,4 +955,116 @@ def layer_icon(name):
             d.arc((4, 1, 11, 11), 180, 360, fill=col, width=2)
         else:
             d.arc((7, 1, 14, 11), 180, 360, fill=col, width=2)
+    return img
+
+
+ALIGN_TOOLS = [
+    ("left", "Left edges", "Line up the left edges"),
+    ("hcenter", "Centres", "Line up the middles, side to side"),
+    ("right", "Right edges", "Line up the right edges"),
+    ("top", "Tops", "Line up the top edges"),
+    ("vmiddle", "Middles", "Line up the middles, top to bottom"),
+    ("bottom", "Bottoms", "Line up the bottom edges"),
+    ("dist_h", "Space across", "Equal gaps from left to right (3 or more items)"),
+    ("dist_v", "Space down", "Equal gaps from top to bottom (3 or more items)"),
+    ("center_page", "Page centre", "Centre on the page, side to side"),
+    ("same_w", "Same width", "Make them as wide as the first one you picked"),
+    ("same_h", "Same height", "Make them as tall as the first one you picked"),
+    ("same_size", "Same size", "Make them the same size as the first one you picked"),
+]
+
+
+def align_icon(kind):
+    """20x20 toolbar picture for an alignment tool."""
+    img = Image.new("RGBA", (20, 20), (0, 0, 0, 0))
+    d = ImageDraw.Draw(img)
+    a, b, line = (0, 0, 128), (0, 128, 128), (200, 0, 0)
+
+    def box(x0, y0, x1, y1, c):
+        d.rectangle([x0, y0, x1, y1], fill=c, outline=(0, 0, 0))
+    if kind in ("left", "hcenter", "right"):
+        if kind == "left":
+            box(3, 3, 13, 8, a), box(3, 11, 17, 16, b)
+            d.line([(2, 0), (2, 19)], fill=line, width=1)
+        elif kind == "hcenter":
+            box(5, 3, 15, 8, a), box(2, 11, 18, 16, b)
+            d.line([(10, 0), (10, 19)], fill=line, width=1)
+        else:
+            box(7, 3, 17, 8, a), box(3, 11, 17, 16, b)
+            d.line([(18, 0), (18, 19)], fill=line, width=1)
+    elif kind in ("top", "vmiddle", "bottom"):
+        if kind == "top":
+            box(3, 3, 8, 13, a), box(11, 3, 16, 17, b)
+            d.line([(0, 2), (19, 2)], fill=line)
+        elif kind == "vmiddle":
+            box(3, 5, 8, 15, a), box(11, 2, 16, 18, b)
+            d.line([(0, 10), (19, 10)], fill=line)
+        else:
+            box(3, 7, 8, 17, a), box(11, 3, 16, 17, b)
+            d.line([(0, 18), (19, 18)], fill=line)
+    elif kind == "dist_h":
+        for x in (1, 8, 15):
+            box(x, 5, x + 3, 14, a)
+        d.line([(5, 18), (7, 18)], fill=line), d.line([(12, 18), (14, 18)], fill=line)
+    elif kind == "dist_v":
+        for y in (1, 8, 15):
+            box(5, y, 14, y + 3, a)
+        d.line([(18, 5), (18, 7)], fill=line), d.line([(18, 12), (18, 14)], fill=line)
+    elif kind == "center_page":
+        d.rectangle([0, 1, 19, 18], outline=(80, 80, 80), fill=(255, 255, 255))
+        box(6, 6, 13, 13, a)
+        d.line([(10, 2), (10, 4)], fill=line), d.line([(10, 15), (10, 17)], fill=line)
+    elif kind in ("same_w", "same_h", "same_size"):
+        if kind == "same_w":
+            box(3, 2, 16, 7, a), box(3, 11, 16, 17, b)
+        elif kind == "same_h":
+            box(2, 3, 7, 16, a), box(11, 3, 17, 16, b)
+        else:
+            box(2, 2, 8, 8, a), box(11, 11, 17, 17, b)
+            d.line([(9, 9), (10, 10)], fill=line)
+    return img
+
+
+def layout_icon(kind, frames=False):
+    """36x26 picture of a page layout (or, with frames=True, of a framed site)."""
+    W, H = 36, 26
+    img = Image.new("RGB", (W, H), (255, 255, 255))
+    d = ImageDraw.Draw(img)
+    side, band = (0, 0, 128), (0, 128, 128)
+    lines = (150, 150, 150)
+
+    def text_lines(x0, y0, x1, y1):
+        for y in range(y0 + 2, y1 - 1, 3):
+            d.line([(x0 + 2, y), (x1 - 3, y)], fill=lines)
+    if frames:
+        if kind == "left":
+            d.rectangle([0, 0, 10, H - 1], fill=(192, 192, 192))
+            for y in (3, 8, 13):
+                d.rectangle([2, y, 8, y + 3], fill=side)
+            d.line([(11, 0), (11, H)], fill=(0, 0, 0))
+            d.line([(12, 0), (12, H)], fill=(255, 255, 255))
+            text_lines(13, 1, W, H - 1)
+        elif kind == "top":
+            d.rectangle([0, 0, W - 1, 7], fill=(192, 192, 192))
+            for x in (3, 13, 23):
+                d.rectangle([x, 2, x + 8, 5], fill=side)
+            d.line([(0, 8), (W, 8)], fill=(0, 0, 0))
+            d.line([(0, 9), (W, 9)], fill=(255, 255, 255))
+            text_lines(0, 10, W, H - 1)
+        else:
+            text_lines(0, 1, W, H - 1)
+    else:
+        if kind in ("top", "top-left"):
+            d.rectangle([0, 0, W - 1, 6], fill=band)
+        if kind in ("left", "top-left"):
+            d.rectangle([0, 7 if kind == "top-left" else 0, 9, H - 1], fill=side)
+            text_lines(11, 8 if kind == "top-left" else 1, W, H - 1)
+        elif kind == "right":
+            d.rectangle([W - 10, 0, W - 1, H - 1], fill=side)
+            text_lines(0, 1, W - 10, H - 1)
+        elif kind == "top":
+            text_lines(0, 8, W, H - 1)
+        else:
+            text_lines(0, 1, W, H - 1)
+    d.rectangle([0, 0, W - 1, H - 1], outline=(0, 0, 0))
     return img

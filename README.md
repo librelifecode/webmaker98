@@ -32,8 +32,8 @@ You need Python 3 with Tkinter and Pillow. On Debian/Ubuntu: `sudo apt install p
   E-mail Me, Music, Box/Panel and Webring.
 - **Clip art:** 16 animated GIFs drawn by the program itself (spinning globe, flames, NEW! burst,
   bouncing mail and more), plus 12 badges.
-- **Backgrounds:** 16 tiled patterns (starfield, nebula, clouds, hearts, code rain, neon grid and more),
-  or use your own tile image.
+- **Backgrounds:** 18 tiled patterns (starfield, nebula, clouds, hearts, code rain, neon grid,
+  Christmas, Halloween and more), or use your own tile image.
 - **Working hit counters:** a "live" Hit Counter counts real visits to your published site, using
   the free [Abacus](https://abacus.jasoncameron.dev) counter service. It can count every visit or
   each visitor once. Previews don't add visits. If the service can't be reached, the counter shows
@@ -41,8 +41,22 @@ You need Python 3 with Tkinter and Pillow. On Debian/Ubuntu: `sudo apt install p
 - **Background layouts:** show any background picture tiled, stretched, filling the page, fitted,
   centred, or as a strip across the top or down the side. It can also stay still while the page
   scrolls. Find these under Layout in Page Settings.
-- **Themes:** 16 ready-made colour and background sets.
+- **Themes:** 18 ready-made colour and background sets, including Merry Christmas (with falling
+  snow) and Spooky Halloween.
 - **Mouse effects:** sparkle cursor trail, falling snow or falling stars.
+- **Page layouts:** a sidebar down the left or right, a banner across the top, or both, with
+  their own colour, pattern and edge, written out as a classic HTML table.
+- **Frames:** a Menu frame down the left or across the top that stays put while your pages
+  change beside it, written out as a real `<frameset>` (with a no-frames fallback).
+- **Picture editing:** crop, turn, flip, and retro filters: web-safe and 16-colour dithering,
+  cross-hatch, CGA, Game Boy, 1-bit, greyscale, sepia, pixelate, posterize, "crunchy" JPEG and
+  CRT scanlines. Frames for pictures too: 3D, sunken, ridge, line, double, dotted, gold, wood,
+  Polaroid, film strip, stamp, neon, rainbow and drop shadow. Your own picture file is never
+  changed; the edited copy is written when you export.
+- **Select several things:** Shift+click, drag a box, or Ctrl+A. Move them together, or line them
+  up from the Arrange menu: edges, centres, equal spacing, same size, centred on the page.
+- **Long pages:** drag the handle under the page to make it longer (up to 20,000 pixels), or use
+  Longer / Fit next to "Page length" in Page Settings.
 - **Multiple pages:** Nav Bars link to every page automatically.
 - **Formatted text:** in Text and Box elements, highlight words and press B, I, U or Link
   (or Ctrl+B / Ctrl+I / Ctrl+U / Ctrl+K). Links can point to one of your pages or any web address.
@@ -57,7 +71,8 @@ You need Python 3 with Tkinter and Pillow. On Debian/Ubuntu: `sudo apt install p
 - **My Library:** add folders from your own computer (Library menu, or the "+ Add a folder" buttons
   in the Clip Art and Backgrounds tabs). Their pictures, GIFs and textures appear in the toolbox,
   ready to drag. Folders are remembered in `~/.config/webmaker98/settings.json`.
-- Undo/redo, copy/paste (works between pages too), snap to grid, layering, and keyboard nudging.
+- Undo/redo, copy/paste (works between pages too, and for several items at once), snap to grid,
+  layering, and keyboard nudging.
 
 ## Publishing
 

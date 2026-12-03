@@ -7,7 +7,7 @@ import os
 import shutil
 import urllib.parse
 
-from . import art, model
+from . import art, imagefx, model
 
 RAINBOW = ["#ff0000", "#ff8000", "#ffff00", "#00ff00", "#00ffff", "#0080ff", "#8000ff", "#ff00ff"]
 
@@ -237,7 +237,17 @@ class Exporter:
         return f'<div style="{css}">{self.rich_html(el)}</div>'
 
     def el_image(self, page, el):
-        src = self.user_file(el.get("src"))
+        if el.get("src") and os.path.isfile(el["src"]) and imagefx.is_edited(el):
+            # cropped / turned / filtered / framed: write the finished picture at its page size
+            try:
+                frames, dur = imagefx.render(el, el["w"], el["h"])
+                key = ("imgfx", el["src"], os.path.getmtime(el["src"]), el["w"], el["h"], imagefx.edit_key(el))
+                src = self.asset(key, frames, dur)
+            except Exception as ex:  # fall back to the plain picture
+                self.warnings.append(f"Couldn't apply picture edits to {os.path.basename(el['src'])}: {ex}")
+                src = self.user_file(el.get("src"))
+        else:
+            src = self.user_file(el.get("src"))
         if not src:
             return "<!-- picture: no image chosen -->"
         img = (f'<img src="{esc(src)}" width="{el["w"]}" height="{el["h"]}" alt="{esc(el.get("alt", ""))}" '
@@ -301,7 +311,7 @@ class Exporter:
     def el_navbar(self, page, el):
         direction = "row" if el["orientation"] == "horizontal" else "column"
         items = []
-        for pg in self.p["pages"]:
+        for pg in model.content_pages(self.p):
             items.append(f'<div>{self.link_html(page, el, pg["title"], self.files[pg["id"]], el["style"])}</div>')
         return f'<div class="wm-nav" style="flex-direction:{direction}">{"".join(items)}</div>'
 
@@ -378,7 +388,7 @@ class Exporter:
                 bg_css += "background-attachment:fixed;"
         fam = model.FONT_STACKS.get(page["font"], "serif")
         self.live_counters = False
-        body = []
+        body = [self.layout_table(page)] if page.get("layout", "none") != "none" else []
         for el in page["elements"]:
             fn = getattr(self, "el_" + el["type"], None)
             if not fn or el.get("hidden"):
@@ -391,11 +401,13 @@ class Exporter:
                        .replace("@NS@", model.COUNTER_NAMESPACE)
                        .replace("@PREVIEW@", "true" if self.preview else "false"))
         script = f"<script type=\"text/javascript\">{effect}\n</script>\n" if effect else ""
+        # links in the Menu frame open in the main frame
+        base = '\n<base target="main">' if page.get("role") == "menu" and model.frames_on(self.p) else ""
         return f"""<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
 <html>
 <head>
 <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-<meta name="generator" content="WebMaker 98">
+<meta name="generator" content="WebMaker 98">{base}
 <meta name="viewport" content="width={width + 20}">
 <title>{esc(page['title'])}</title>
 <style type="text/css">{CSS}
@@ -413,11 +425,80 @@ a {{ color:{page['link_color']}; }} a:visited {{ color:{page['vlink_color']}; }}
 </html>
 """
 
+    def layout_table(self, page):
+        """A sidebar / banner layout, done the 1997 way: a table behind everything else."""
+        W, H = int(page["width"]), int(page["height"])
+        boxes = {name: (x0, y0, x1, y1) for name, x0, y0, x1, y1 in model.layout_boxes(page)}
+        edge = page.get("side_edge", "ridge")
+        bw = model.EDGE_WIDTH.get(edge, 0)
+        col = page.get("side_color") or "#000080"
+        css = f"background-color:{col};"
+        if page.get("side_pattern", "none") != "none":
+            tile = art.background(page["side_pattern"])
+            if tile:
+                css += f"background-image:url('{self.asset(('bg', page['side_pattern']), [tile])}');"
+        if bw:
+            style = {"ridge": "ridge", "raised": "outset", "sunken": "inset", "solid": "solid"}[edge]
+            css += f"border:{bw}px {style} {col if edge != 'solid' else '#000000'};"
+
+        def cell(name, extra=""):
+            x0, y0, x1, y1 = boxes[name]
+            return (f'<td width="{x1 - x0 - 2 * bw}" height="{y1 - y0 - 2 * bw}" bgcolor="{col}"{extra} '
+                    f'style="{css}width:{x1 - x0 - 2 * bw}px;height:{y1 - y0 - 2 * bw}px">&nbsp;</td>')
+        rows, lay = [], page["layout"]
+        if "top" in boxes:
+            span = ' colspan="2"' if lay == "top-left" else ""
+            rows.append(f"<tr>{cell('top', span)}</tr>")
+        if lay in ("left", "top-left"):
+            rows.append(f'<tr>{cell("side")}<td>&nbsp;</td></tr>')
+        elif lay == "right":
+            rows.append(f'<tr><td>&nbsp;</td>{cell("side")}</tr>')
+        elif lay == "top":
+            rows.append('<tr><td>&nbsp;</td></tr>')
+        return (f'<table class="wm-layout" width="{W}" height="{H}" border="0" cellspacing="0" cellpadding="0" '
+                f'style="position:absolute;left:0;top:0;width:{W}px;height:{H}px;border-collapse:collapse">'
+                + "".join(rows) + "</table>")
+
+    def frameset_html(self):
+        menu = model.menu_page(self.p)
+        home = model.content_pages(self.p)[0]
+        mode = self.p.get("frames", "left")
+        if mode == "top":
+            split = f'rows="{int(menu["height"]) + 4},*"'
+        else:
+            split = f'cols="{int(menu["width"]) + 20},*"'
+        if self.p.get("frame_border", True):
+            border = 'frameborder="1" border="6" framespacing="6"'
+        else:
+            border = 'frameborder="0" border="0" framespacing="0"'
+        return f"""<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Frameset//EN">
+<html>
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<meta name="generator" content="WebMaker 98">
+<title>{esc(home['title'])}</title>
+</head>
+<frameset {split} {border}>
+  <frame src="{self.files[menu['id']]}" name="menu" scrolling="auto">
+  <frame src="{self.files[home['id']]}" name="main" scrolling="auto">
+  <noframes>
+  <body>
+  <p>This site uses frames, but your browser doesn't show them.
+  <a href="{self.files[home['id']]}">Go to the home page</a> or <a href="{self.files[menu['id']]}">the menu</a>.</p>
+  </body>
+  </noframes>
+</frameset>
+</html>
+"""
+
     def run(self):
         os.makedirs(self.out, exist_ok=True)
         for page in self.p["pages"]:
             with open(os.path.join(self.out, self.files[page["id"]]), "w", encoding="utf-8") as fh:
                 fh.write(self.page_html(page))
+        if model.frames_on(self.p):
+            with open(os.path.join(self.out, "index.html"), "w", encoding="utf-8") as fh:
+                fh.write(self.frameset_html())
         return os.path.join(self.out, "index.html")
 
 

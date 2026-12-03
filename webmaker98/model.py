@@ -59,6 +59,12 @@ THEMES = {
     "Groovy Tie-Dye": dict(bg_pattern="tiedye", bg_color="#ff00ff", text_color="#000000",
                            link_color="#0000ff", vlink_color="#660066", heading_color="#ffffff",
                            font="Impact"),
+    "Merry Christmas": dict(bg_pattern="xmas", bg_color="#004620", text_color="#ffffff", link_color="#ffd700",
+                            vlink_color="#ffb0b0", heading_color="#ff3030", font="Georgia",
+                            effect="falling snow"),
+    "Spooky Halloween": dict(bg_pattern="halloween", bg_color="#2d0c46", text_color="#ffb347",
+                             link_color="#7cff4f", vlink_color="#c77dff", heading_color="#ff7518",
+                             font="Trebuchet MS"),
     "Classic Grey": dict(bg_pattern="none", bg_color="#c0c0c0", text_color="#000000", link_color="#0000ee",
                          vlink_color="#551a8b", heading_color="#000080", font="Times New Roman"),
 }
@@ -98,9 +104,13 @@ ELEMENTS = {
             ("align", "choice", "Align", ALIGNS), ("bg", "color", "Background", "none")]),
     "image": dict(
         label="Picture", size=(200, 150), hint="Your own image file (double-click to choose)",
-        props=dict(src="", alt="", link="", border=0),
-        schema=[("src", "image", "Image file", None), ("alt", "text", "Alt text", None),
-                ("link", "link", "Links to", None), ("border", "int", "Border", (0, 20))]),
+        props=dict(src="", alt="", link="", border=0, crop=[0, 0, 1, 1], rotate=0, flip_h=False, flip_v=False,
+                   filter="none", frame="none", frame_size=10, frame_color="#c0c0c0"),
+        schema=[("src", "image", "Image file", None), ("edit", "picedit", "Edit", None),
+                ("filter", "filter", "Filter", None), ("frame", "frame", "Frame", None),
+                ("frame_size", "int", "Frame size", (2, 60)), ("frame_color", "color", "Frame colour", None),
+                ("alt", "text", "Alt text", None), ("link", "link", "Links to", None),
+                ("border", "int", "Link border", (0, 20))]),
     "clipart": dict(
         label="Clip Art", size=(64, 64), hint="Animated GIF clip art",
         props=dict(art="star", link=""),
@@ -203,8 +213,29 @@ BG_MODE_HINTS = {
     "tile-y": "Repeat in a column down the left side (great for sidebar strips)",
 }
 
+# Table layouts: coloured columns/bands behind the page, written as an HTML <table>
+# (key, label, tip)
+PAGE_LAYOUTS = [
+    ("none", "None", "One big page"),
+    ("left", "Left side", "A sidebar down the left, for your menu"),
+    ("right", "Right side", "A sidebar down the right"),
+    ("top", "Banner", "A band across the top, for your title"),
+    ("top-left", "Both", "A banner across the top and a sidebar down the left"),
+]
+SIDE_EDGES = ["ridge", "raised", "sunken", "solid", "none"]
+
+# HTML frames: the menu stays put in its own frame while pages change in the other one
+# (key, label, tip)
+FRAME_MODES = [
+    ("off", "No frames", "Every page stands on its own"),
+    ("left", "Menu left", "A Menu frame down the left of every page"),
+    ("top", "Menu top", "A Menu frame across the top of every page"),
+]
+
 PAGE_SCHEMA = [
     ("title", "text", "Page title", None),
+    ("width", "choice", "Page width", ["640", "800", "1024"]),
+    ("height", "pageheight", "Page length", (200, 20000)),
     ("theme", "theme", "Theme", None),
     ("bg_pattern", "background", "Background", None),
     ("bg_image", "image", "Own picture", None),
@@ -217,9 +248,22 @@ PAGE_SCHEMA = [
     ("vlink_color", "color", "Visited link", None),
     ("font", "font", "Font", None),
     ("effect", "choice", "Mouse effect", PAGE_EFFECTS),
-    ("width", "choice", "Page width", ["640", "800", "1024"]),
-    ("height", "int", "Page height", (200, 20000)),
+    ("layout", "pagelayout", "Page layout", None),
+    ("side_size", "int", "Sidebar width", (40, 500)),
+    ("top_size", "int", "Banner height", (30, 500)),
+    ("side_color", "color", "Sidebar colour", None),
+    ("side_pattern", "sidepattern", "Sidebar pattern", None),
+    ("side_edge", "choice", "Sidebar edge", SIDE_EDGES),
+    ("frames", "frames", "Site frames", None),
 ]
+
+# Settings that only make sense for the Menu page of a framed site
+MENU_PAGE_SCHEMA = [
+    ("title", "text", "Page title", None),
+    ("frames", "frames", "Site frames", None),
+    ("menu_size", "menusize", "Menu size", None),
+] + [row for row in PAGE_SCHEMA if row[0] not in ("title", "width", "frames", "layout", "side_size",
+                                                   "top_size", "side_color", "side_pattern", "side_edge")]
 
 
 def rich_runs(el):
@@ -254,12 +298,17 @@ def renew(el):
 
 def new_page(title="Home", theme="Outer Space"):
     page = dict(id=uid(), title=title, theme=theme, bg_image="", bg_mode="tile", bg_fixed=False, effect="none",
-                width="800", height=900, elements=[])
+                width="800", height=900, layout="none", side_size=180, top_size=110, side_color="#000080",
+                side_pattern="none", side_edge="ridge", elements=[])
     page.update(THEMES[theme])
     return page
 
 
 def apply_theme(page, theme):
+    # a theme that brought its own mouse effect (like Christmas snow) takes it away again
+    old = THEMES.get(page.get("theme"), {})
+    if old.get("effect") and page.get("effect") == old["effect"] and "effect" not in THEMES[theme]:
+        page["effect"] = "none"
     page["theme"] = theme
     page.update(THEMES[theme])
     page["bg_image"] = ""
@@ -268,7 +317,7 @@ def apply_theme(page, theme):
 
 def new_project(sample=True):
     home = new_page("Home")
-    proj = dict(format="webmaker98", version=1, pages=[home])
+    proj = dict(format="webmaker98", version=1, frames="off", frame_border=True, pages=[home])
     if not sample:
         return proj
     home["effect"] = "sparkle trail"
@@ -306,6 +355,8 @@ def new_project(sample=True):
 
 def ensure_defaults(proj):
     """Fill in any missing keys after loading an older or hand-edited project."""
+    proj.setdefault("frames", "off")
+    proj.setdefault("frame_border", True)
     for page in proj.get("pages", []):
         base = new_page(page.get("title", "Page"), page.get("theme", "Outer Space")
                         if page.get("theme") in THEMES else "Outer Space")
@@ -329,12 +380,54 @@ def slug(text):
     return s or "page"
 
 
+EDGE_WIDTH = {"ridge": 4, "raised": 3, "sunken": 3, "solid": 2, "none": 0}
+
+
+def layout_boxes(page):
+    """The coloured areas of a table layout: [(name, x0, y0, x1, y1)] in page pixels."""
+    W, H = int(page["width"]), int(page["height"])
+    lay = page.get("layout", "none")
+    s = max(10, min(W - 10, int(page.get("side_size", 180))))
+    t = max(10, min(H - 10, int(page.get("top_size", 110))))
+    boxes = []
+    if lay in ("top", "top-left"):
+        boxes.append(("top", 0, 0, W, t))
+    if lay == "left":
+        boxes.append(("side", 0, 0, s, H))
+    elif lay == "top-left":
+        boxes.append(("side", 0, t, s, H))
+    elif lay == "right":
+        boxes.append(("side", W - s, 0, W, H))
+    return boxes
+
+
+def menu_page(proj):
+    return next((p for p in proj["pages"] if p.get("role") == "menu"), None)
+
+
+def frames_on(proj):
+    return proj.get("frames", "off") != "off" and menu_page(proj) is not None
+
+
+def content_pages(proj):
+    """Pages that Nav Bars list (everything except the Menu frame)."""
+    return [p for p in proj["pages"] if p.get("role") != "menu"]
+
+
 def page_filenames(proj):
-    names, used = {}, set()
-    for i, page in enumerate(proj["pages"]):
-        if i == 0:
-            name = "index.html"
+    """With frames on, index.html is the frameset, the home page is home.html and the
+    menu is menu.html."""
+    framed = frames_on(proj)
+    names, used = {}, {"index.html"} | ({"menu.html", "home.html"} if framed else set())
+    first = next((p["id"] for p in proj["pages"] if p.get("role") != "menu"), None)
+    for page in proj["pages"]:
+        if page.get("role") == "menu":
+            name = "menu.html" if framed else None
+        elif page["id"] == first:
+            name = "home.html" if framed else "index.html"
         else:
+            name = None
+        if not name:
             base = slug(page["title"])
             if base == "index":
                 base = "index-page"

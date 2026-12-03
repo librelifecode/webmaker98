@@ -19,7 +19,7 @@ from tkinter import font as tkfont
 
 from PIL import Image, ImageSequence, ImageTk
 
-from . import art, export, model, online
+from . import art, export, imagefx, model, online
 
 APP = "WebMaker 98"
 EXT = ".wm98"
@@ -179,6 +179,196 @@ def bevel_button(parent, text, command, image=None, width=None, tip=None):
     if tip:
         Tooltip(b, tip)
     return b
+
+
+class CropDialog(tk.Toplevel):
+    """Drag a box over the picture to choose the part to keep."""
+    VIEW = (520, 390)
+
+    def __init__(self, app, el):
+        super().__init__(app, bg=GRAY)
+        self.app, self.el = app, el
+        self.title("Crop Picture")
+        self.transient(app)
+        self.resizable(False, False)
+        frames, _ = imagefx.load(el["src"])
+        pic = frames[0]
+        self.sw, self.sh = pic.size
+        k = min(self.VIEW[0] / self.sw, self.VIEW[1] / self.sh, 4)
+        self.dw, self.dh = max(1, int(self.sw * k)), max(1, int(self.sh * k))
+        shown = Image.new("RGBA", (self.dw, self.dh), (192, 192, 192, 255))
+        shown.alpha_composite(pic.resize((self.dw, self.dh), Image.LANCZOS))
+        self.photo = ImageTk.PhotoImage(shown)
+        self.dim = ImageTk.PhotoImage(Image.blend(shown.convert("RGB"), Image.new("RGB", shown.size), .55))
+        tk.Label(self, text="Drag the box or its corners to choose the part of the picture to keep. "
+                            "Drag outside the box to draw a new one.", bg=GRAY, wraplength=self.dw + 20,
+                 justify="left").pack(padx=10, pady=(8, 4), anchor="w")
+        m = 10
+        self.m = m
+        self.c = tk.Canvas(self, width=self.dw + 2 * m, height=self.dh + 2 * m, bg="#808080",
+                           highlightthickness=0)
+        self.c.pack(padx=10)
+        self.c.create_image(m, m, image=self.dim, anchor="nw")
+        x0, y0, x1, y1 = el.get("crop") or [0, 0, 1, 1]
+        self.box = [x0 * self.dw, y0 * self.dh, x1 * self.dw, y1 * self.dh]
+        self.size_lbl = tk.Label(self, bg=GRAY, anchor="w")
+        self.size_lbl.pack(fill="x", padx=10, pady=(4, 0))
+        self.aspect = tk.StringVar(value="Free")
+        bar = tk.Frame(self, bg=GRAY)
+        bar.pack(fill="x", padx=10, pady=8)
+        tk.Label(bar, text="Shape:", bg=GRAY).pack(side="left")
+        cb = ttk.Combobox(bar, textvariable=self.aspect, values=["Free", "Square", "4:3", "3:4", "16:9", "88x31"],
+                          state="readonly", width=7)
+        cb.pack(side="left", padx=(2, 8))
+        cb.bind("<<ComboboxSelected>>", lambda e: self._apply_aspect())
+        bevel_button(bar, "Whole picture", self._whole).pack(side="left")
+        bevel_button(bar, "Cancel", self.destroy, width=8).pack(side="right")
+        bevel_button(bar, "OK", self._ok, width=8).pack(side="right", padx=4)
+        self.c.bind("<ButtonPress-1>", self._press)
+        self.c.bind("<B1-Motion>", self._drag)
+        self.c.bind("<Motion>", self._hover)
+        self.bind("<Return>", lambda e: self._ok())
+        self.bind("<Escape>", lambda e: self.destroy())
+        self._act = None
+        self._draw()
+        self.update_idletasks()
+        self.geometry(f"+{app.winfo_rootx() + 120}+{app.winfo_rooty() + 80}")
+        self.grab_set()
+        self.focus_set()
+
+    def _ratio(self):
+        return {"Square": 1, "4:3": 4 / 3, "3:4": 3 / 4, "16:9": 16 / 9, "88x31": 88 / 31}.get(self.aspect.get())
+
+    def _apply_aspect(self):
+        r = self._ratio()
+        if not r:
+            return
+        x0, y0, x1, y1 = self.box
+        r_disp = r * self.dh / self.dw * self.sw / self.sh  # ratio in screen pixels
+        w, h = x1 - x0, y1 - y0
+        if w / max(1, h) > r_disp:
+            w = h * r_disp
+        else:
+            h = w / r_disp
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        self.box = self._clamp([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2], move=True)
+        self._draw()
+
+    def _whole(self):
+        self.aspect.set("Free")
+        self.box = [0, 0, self.dw, self.dh]
+        self._draw()
+
+    def _clamp(self, b, move=False):
+        x0, y0, x1, y1 = b
+        if move:  # keep the size, slide back inside
+            w, h = min(x1 - x0, self.dw), min(y1 - y0, self.dh)
+            x0, y0 = max(0, min(x0, self.dw - w)), max(0, min(y0, self.dh - h))
+            return [x0, y0, x0 + w, y0 + h]
+        return [max(0, min(x0, self.dw)), max(0, min(y0, self.dh)), max(0, min(x1, self.dw)),
+                max(0, min(y1, self.dh))]
+
+    def _draw(self):
+        c, m = self.c, self.m
+        c.delete("box")
+        x0, y0, x1, y1 = [int(round(v)) for v in self.box]
+        if x1 - x0 >= 1 and y1 - y0 >= 1:
+            # the kept part shows bright; the rest stays dimmed
+            c.create_image(m, m, image=self.photo, anchor="nw", tags="box")
+            self._clip(x0, y0, x1, y1)
+        c.create_rectangle(m + x0, m + y0, m + x1, m + y1, outline="#ffffff", tags="box")
+        c.create_rectangle(m + x0, m + y0, m + x1, m + y1, outline="#000000", dash=(4, 4), tags="box")
+        for hx, hy in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)]:
+            c.create_rectangle(m + hx - 4, m + hy - 4, m + hx + 4, m + hy + 4, fill=NAVY, outline=WHITE, tags="box")
+        sx, sy = self.sw / self.dw, self.sh / self.dh
+        self.size_lbl.configure(text=f"Keeping {round((x1 - x0) * sx)} x {round((y1 - y0) * sy)} pixels "
+                                     f"of {self.sw} x {self.sh}")
+
+    def _clip(self, x0, y0, x1, y1):
+        # Tk can't clip an image item, so show the bright picture only inside the box by
+        # covering the outside with the dimmed copy again (four strips).
+        c, m = self.c, self.m
+        for (a, b, cc, d) in [(0, 0, self.dw, y0), (0, y1, self.dw, self.dh), (0, y0, x0, y1), (x1, y0, self.dw, y1)]:
+            if cc - a >= 1 and d - b >= 1:
+                ph = self._dim_part(a, b, cc, d)
+                c.create_image(m + a, m + b, image=ph, anchor="nw", tags="box")
+
+    def _dim_part(self, a, b, cc, d):
+        if not hasattr(self, "_dim_pil"):
+            self._dim_pil = ImageTk.getimage(self.dim).convert("RGB")
+            self._parts = []
+        if len(self._parts) > 8:
+            self._parts = self._parts[-4:]
+        ph = ImageTk.PhotoImage(self._dim_pil.crop((int(a), int(b), int(cc), int(d))))
+        self._parts.append(ph)
+        return ph
+
+    def _where(self, e):
+        x, y = e.x - self.m, e.y - self.m
+        x0, y0, x1, y1 = self.box
+        for name, (hx, hy) in {"nw": (x0, y0), "ne": (x1, y0), "sw": (x0, y1), "se": (x1, y1)}.items():
+            if abs(x - hx) <= 7 and abs(y - hy) <= 7:
+                return name
+        if x0 < x < x1 and y0 < y < y1:
+            return "move"
+        return "new"
+
+    def _hover(self, e):
+        w = self._where(e)
+        self.c.configure(cursor={"nw": "top_left_corner", "ne": "top_right_corner", "sw": "bottom_left_corner",
+                                 "se": "bottom_right_corner", "move": "fleur"}.get(w, "crosshair"))
+
+    def _press(self, e):
+        x, y = e.x - self.m, e.y - self.m
+        self._act = (self._where(e), x, y, list(self.box))
+
+    def _drag(self, e):
+        if not self._act:
+            return
+        mode, sx, sy, b = self._act
+        x, y = max(0, min(self.dw, e.x - self.m)), max(0, min(self.dh, e.y - self.m))
+        if mode == "move":
+            dx, dy = x - sx, y - sy
+            self.box = self._clamp([b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy], move=True)
+        else:
+            if mode == "new":
+                ax, ay = sx, sy
+            else:  # the opposite corner stays put
+                ax = b[2] if "w" in mode else b[0]
+                ay = b[3] if "n" in mode else b[1]
+            r = self._ratio()
+            if r:
+                r_disp = r * self.dh / self.dw * self.sw / self.sh
+                w, h = abs(x - ax), abs(y - ay)
+                if w / max(1, h) > r_disp:
+                    w = h * r_disp
+                else:
+                    h = w / r_disp
+                x = ax + (w if x >= ax else -w)
+                y = ay + (h if y >= ay else -h)
+            self.box = self._clamp([min(ax, x), min(ay, y), max(ax, x), max(ay, y)])
+        self._draw()
+
+    def _ok(self):
+        x0, y0, x1, y1 = self.box
+        if x1 - x0 < 2 or y1 - y0 < 2:
+            self.app.bell()
+            return
+        crop = [round(x0 / self.dw, 4), round(y0 / self.dh, 4), round(x1 / self.dw, 4), round(y1 / self.dh, 4)]
+        if crop[2] > .999 and crop[3] > .999 and crop[0] < .001 and crop[1] < .001:
+            crop = [0, 0, 1, 1]
+        el, app = self.el, self.app
+        self.destroy()
+        if crop == list(el.get("crop") or [0, 0, 1, 1]):
+            return
+        app.push_undo()
+        el["crop"] = crop
+        app._keep_shape(el)
+        app._grow_page(el)
+        app.mark_dirty()
+        app.redraw()
+        app.after_idle(app.show_props)
+        app.hint("Cropped. (Ctrl+Z to undo, or Crop... > Whole picture)")
 
 
 # ===================================================================== app
@@ -343,8 +533,15 @@ class App(tk.Tk):
         m.add_command(label="Move Page Up", command=lambda: self.move_page(-1))
         m.add_command(label="Move Page Down", command=lambda: self.move_page(1))
         m.add_separator()
+        m.add_command(label="Make Page Longer", command=self.page_longer)
+        m.add_command(label="Fit Page Length to Content", command=self.page_fit)
+        m.add_separator()
         m.add_command(label="Page Settings", command=self.select_none)
         mb.add_cascade(label="Page", menu=m, underline=0)
+        am = self._arrange_menu(mb)
+        am.insert_command(0, label="Select All", accelerator="Ctrl+A", command=self.select_all)
+        am.insert_separator(1)
+        mb.add_cascade(label="Arrange", menu=am, underline=0)
 
         m = tk.Menu(mb, **kw)
         for name in model.THEMES:
@@ -808,8 +1005,9 @@ class App(tk.Tk):
         self._highlight_layers()
 
     def _highlight_layers(self):
+        chosen = {self._sel, *self.extra}
         for eid, row, widgets, name in getattr(self, "_layer_rows", []):
-            sel = eid == self.selected
+            sel = eid in chosen
             try:
                 for w in widgets:
                     w.configure(bg=NAVY if sel else WHITE)
@@ -830,6 +1028,10 @@ class App(tk.Tk):
                     pass
 
     def _layer_press(self, e, el):
+        if e.state & 0x1:  # Shift+click adds to / takes from the selection
+            self._toggle_sel(el)
+            self._layer_drag = None
+            return
         self.selected = el["id"]
         self.draw_selection()
         self.show_props()
@@ -1064,6 +1266,42 @@ class App(tk.Tk):
     def page(self):
         return self.project["pages"][self.page_idx]
 
+    # ---- selection: `selected` is the main item; `extra` holds more when several are selected
+    @property
+    def selected(self):
+        return self._sel
+
+    @selected.setter
+    def selected(self, v):
+        self._sel = v
+        self.extra = []
+
+    def sel_els(self):
+        ids = ([self._sel] if self._sel else []) + [i for i in self.extra if i != self._sel]
+        by = {e["id"]: e for e in self.page["elements"]}
+        return [by[i] for i in ids if i in by]
+
+    def set_selection(self, ids):
+        ids = list(dict.fromkeys(ids))
+        self._sel = ids[0] if ids else None
+        self.extra = ids[1:]
+        self.draw_selection()
+        self.show_props()
+        if len(ids) > 1:
+            self.hint(f"{len(ids)} items selected. Drag one to move them all, or use the Arrange menu to line "
+                      "them up.")
+
+    def _toggle_sel(self, el):
+        ids = [x["id"] for x in self.sel_els()]
+        if el["id"] in ids:
+            ids.remove(el["id"])
+        else:
+            ids.append(el["id"])
+        self.set_selection(ids)
+
+    def select_all(self):
+        self.set_selection([e["id"] for e in self.page["elements"] if not e.get("hidden") and not e.get("locked")])
+
     def sel_el(self):
         if not self.selected:
             return None
@@ -1080,6 +1318,42 @@ class App(tk.Tk):
         bottom = el["y"] + el["h"] + 40
         if bottom > self.page["height"]:
             self.page["height"] = int((bottom + 99) // 100 * 100)
+
+    MIN_PAGE_H, MAX_PAGE_H = 200, 20000
+
+    def _content_bottom(self):
+        """Lowest point any item reaches, plus a little room."""
+        return max([el["y"] + el["h"] + 40 for el in self.page["elements"]] + [self.MIN_PAGE_H])
+
+    def set_page_height(self, h, msg=None):
+        h = int(max(self.MIN_PAGE_H, min(self.MAX_PAGE_H, h)))
+        if h == self.page["height"]:
+            return
+        self.push_undo()
+        self.page["height"] = h
+        self.mark_dirty()
+        self.redraw()
+        if self.sel_el() is None:
+            self.show_props()
+        self.hint(msg or f"Page is now {h} pixels long.")
+
+    def page_longer(self):
+        self.set_page_height(self.page["height"] + 500,
+                             f"Added 500 pixels. The page is now {min(self.MAX_PAGE_H, self.page['height'] + 500)}"
+                             " pixels long. (You can also drag the handle under the page.)")
+
+    def page_fit(self):
+        h = int((self._content_bottom() + 99) // 100 * 100)
+        if h == self.page["height"]:
+            self.hint("The page is already just long enough for what's on it.")
+        self.set_page_height(h, f"Page fitted to its content: {h} pixels long.")
+
+    def _page_grip_hit(self, ex, ey):
+        """Is the mouse on the bar under the page that drags its length?"""
+        ox, oy = self._page_origin()
+        cx, cy = self.canvas.canvasx(ex), self.canvas.canvasy(ey)
+        bottom = oy + self.page["height"] * self.zoom
+        return ox <= cx <= ox + int(self.page["width"]) * self.zoom and bottom - 3 <= cy <= bottom + 16
 
     def mark_dirty(self, d=True):
         self.dirty = d
@@ -1163,7 +1437,8 @@ class App(tk.Tk):
         self.page_list.delete(0, "end")
         files = model.page_filenames(self.project)
         for p in self.project["pages"]:
-            self.page_list.insert("end", f" {p['title']}   ({files[p['id']]})")
+            tag = " [Menu frame]" if p.get("role") == "menu" else ""
+            self.page_list.insert("end", f" {p['title']}{tag}   ({files[p['id']]})")
         self.page_list.selection_clear(0, "end")
         self.page_list.selection_set(self.page_idx)
         self.theme_var.set(self.page.get("theme", ""))
@@ -1172,6 +1447,13 @@ class App(tk.Tk):
         c = self.canvas
         w = int(int(self.page["width"]) * self.zoom) + 2 * PAD
         h = int(int(self.page["height"]) * self.zoom) + 2 * PAD
+        c.configure(scrollregion=(0, 0, max(w, c.winfo_width()), max(h, c.winfo_height())))
+
+    def _update_scrollregion_for(self, h):
+        """While dragging the page length, let the view grow so you can keep dragging down."""
+        c = self.canvas
+        w = int(int(self.page["width"]) * self.zoom) + 2 * PAD
+        h = int(max(h, self.page["height"]) * self.zoom) + 2 * PAD
         c.configure(scrollregion=(0, 0, max(w, c.winfo_width()), max(h, c.winfo_height())))
 
     def _on_canvas_configure(self, _e=None):
@@ -1241,6 +1523,7 @@ class App(tk.Tk):
             c.create_image(ox, oy, image=bg, anchor="nw")
         else:
             c.create_rectangle(ox, oy, ox + W, oy + H, fill=page["bg_color"], outline="")
+        self._draw_layout(page, ox, oy)
         c.create_rectangle(ox - 1, oy - 1, ox + W, oy + H, outline="#000000")
         if self.show_grid.get():
             step = GRID * 4 * self.zoom
@@ -1254,10 +1537,63 @@ class App(tk.Tk):
                 n += 1
         for el in page["elements"]:
             self.draw_element(el)
-        c.create_text(ox + W - 4, oy + H + 4, anchor="ne", fill="#c0ffff", font=UI_FONT,
+        narrow = W < 420  # not enough room beside the length handle: put the label under it
+        c.create_text(ox + W - 4 if not narrow else ox + W / 2, oy + H + (4 if not narrow else 18),
+                      anchor="ne" if not narrow else "n", fill="#c0ffff", font=UI_FONT,
                       text=f"{model.page_filenames(self.project)[page['id']]}  -  {RW} x {RH}")
+        # the length handle: drag it down to make the page longer
+        gx = ox + W // 2
+        c.create_rectangle(gx - 46, oy + H + 3, gx + 46, oy + H + 14, fill=GRAY, outline="#000000",
+                           tags="pagegrip")
+        for d in (-3, 0, 3):
+            c.create_line(gx - 30, oy + H + 8 + d, gx + 30, oy + H + 8 + d, fill="#808080", tags="pagegrip")
+        c.create_text(ox + 4, oy + H + 4, anchor="nw", fill="#c0ffff", font=UI_FONT,
+                      text="drag the handle to change the page length" if W >= 520 else "")
         self.draw_selection()
         self.refresh_layers()
+
+    def _draw_layout(self, page, ox, oy):
+        """Sidebar / banner areas of a table layout."""
+        if page.get("layout", "none") == "none":
+            return
+        c, z = self.canvas, self.zoom
+        col = page.get("side_color") or "#000080"
+        edge = page.get("side_edge", "ridge")
+        bw = max(1, round(model.EDGE_WIDTH.get(edge, 0) * z)) if model.EDGE_WIDTH.get(edge) else 0
+        pat = page.get("side_pattern", "none")
+        for name, x0, y0, x1, y1 in model.layout_boxes(page):
+            X0, Y0, X1, Y1 = ox + x0 * z, oy + y0 * z, ox + x1 * z, oy + y1 * z
+            c.create_rectangle(X0, Y0, X1, Y1, fill=col, outline="", tags="layout")
+            if pat != "none":
+                w, h = max(1, int(X1 - X0)), max(1, int(Y1 - Y0))
+
+                def make(w=w, h=h):
+                    tile = art.background(pat)
+                    img = Image.new("RGB", (w, h), col)
+                    if tile:
+                        if z != 1:
+                            tile = tile.resize((max(1, round(tile.width * z)), max(1, round(tile.height * z))),
+                                               Image.NEAREST)
+                        for x in range(0, w, tile.width):
+                            for y in range(0, h, tile.height):
+                                img.paste(tile, (x, y))
+                    return ImageTk.PhotoImage(img)
+                c.create_image(X0, Y0, image=self.photo(("sidepat", pat, col, w, h, z), make), anchor="nw",
+                               tags="layout")
+            if bw:
+                light, dark = self._shade(col, 1.55), self._shade(col, 0.45)
+                if edge == "solid":
+                    light = dark = "#000000"
+                elif edge == "sunken":
+                    light, dark = dark, light
+                for i in range(bw):
+                    if edge == "ridge" and i >= bw / 2:
+                        lt, dk = dark, light
+                    else:
+                        lt, dk = light, dark
+                    c.create_line(X0 + i, Y1 - 1 - i, X0 + i, Y0 + i, X1 - 1 - i, Y0 + i, fill=lt, tags="layout")
+                    c.create_line(X1 - 1 - i, Y0 + i, X1 - 1 - i, Y1 - 1 - i, X0 + i, Y1 - 1 - i, fill=dk,
+                                  tags="layout")
 
     def _page_bg(self, page):
         z = self.zoom
@@ -1394,6 +1730,7 @@ class App(tk.Tk):
         tags = ("el", "e" + el["id"])
         x0, y0 = self.to_canvas(el["x"], el["y"])
         zz = self.zoom
+        real = el
         if zz != 1:  # draw a scaled copy; the real element keeps its page-pixel sizes
             el = dict(el)
             for k in ("w", "h", "size", "border", "border_width"):
@@ -1443,7 +1780,22 @@ class App(tk.Tk):
         elif t == "image":
             src = el.get("src")
             ok = False
-            if src and os.path.isfile(src):
+            if src and os.path.isfile(src) and imagefx.is_edited(real):
+                try:  # edited: the same picture the exporter writes, scaled crisply for the zoom
+                    key = ("imgfx", src, os.path.getmtime(src), real["w"], real["h"], el["w"], el["h"],
+                           imagefx.edit_key(real))
+
+                    def make(r=dict(real), w=el["w"], h=el["h"]):
+                        frames, dur = imagefx.render(r, r["w"], r["h"])
+                        rs = Image.NEAREST if w >= r["w"] else Image.LANCZOS
+                        return [ImageTk.PhotoImage(f.resize((max(1, w), max(1, h)), rs)) for f in frames], dur
+                    photos, dur = self.photo(key, make)
+                    it = c.create_image(x0, y0, image=photos[0], anchor="nw", tags=tags)
+                    self._anim_frames(el, [it], photos, dur)
+                    ok = True
+                except Exception:
+                    ok = False
+            elif src and os.path.isfile(src):
                 try:
                     key = ("img", src, os.path.getmtime(src), el["w"], el["h"])
 
@@ -1564,7 +1916,7 @@ class App(tk.Tk):
             self._anims[el["id"]] = tick
 
         elif t == "navbar":
-            pages = self.project["pages"]
+            pages = model.content_pages(self.project)
             n = max(1, len(pages))
             horiz = el["orientation"] == "horizontal"
             gap = 4
@@ -1701,6 +2053,19 @@ class App(tk.Tk):
         self._highlight_layers()
         if not el:
             return
+        group = self.sel_els()
+        if len(group) > 1:
+            for g in group:
+                x0, y0 = self.to_canvas(g["x"], g["y"])
+                x1, y1 = x0 + g["w"] * self.zoom, y0 + g["h"] * self.zoom
+                c.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline="#ffffff", tags="sel")
+                c.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, dash=(3, 3), tags="sel",
+                                   outline="#ff0000" if g.get("locked") else "#0000ff" if g is el else "#000000")
+            bx0, by0, bx1, by1 = self._bounds(group)
+            x0, y0 = self.to_canvas(bx0, by0)
+            x1, y1 = self.to_canvas(bx1, by1)
+            c.create_rectangle(x0 - 4, y0 - 4, x1 + 4, y1 + 4, outline="#ff00ff", dash=(6, 3), tags="sel")
+            return
         x0, y0 = self.to_canvas(el["x"], el["y"])
         x1, y1 = x0 + el["w"] * self.zoom, y0 + el["h"] * self.zoom
         c.create_rectangle(x0 - 1, y0 - 1, x1 + 1, y1 + 1, outline="#ffffff", tags="sel")
@@ -1711,6 +2076,11 @@ class App(tk.Tk):
         for name, (hx, hy) in self._handles(el).items():
             c.create_rectangle(hx - HANDLE / 2, hy - HANDLE / 2, hx + HANDLE / 2, hy + HANDLE / 2,
                                fill=NAVY, outline=WHITE, tags="sel")
+
+    @staticmethod
+    def _bounds(els):
+        return (min(e["x"] for e in els), min(e["y"] for e in els), max(e["x"] + e["w"] for e in els),
+                max(e["y"] + e["h"] for e in els))
 
     def _handles(self, el):
         x0, y0 = self.to_canvas(el["x"], el["y"])
@@ -1761,6 +2131,8 @@ class App(tk.Tk):
         h = self._hit_handle(e.x, e.y)
         if h:
             self.canvas.configure(cursor=self.CURSORS[h])
+        elif self._page_grip_hit(e.x, e.y):
+            self.canvas.configure(cursor="sb_v_double_arrow")
         elif self._hit(px, py):
             self.canvas.configure(cursor="fleur")
         else:
@@ -1768,22 +2140,35 @@ class App(tk.Tk):
 
     def _on_press(self, e):
         self.canvas.focus_set()
-        h = self._hit_handle(e.x, e.y)
+        shift = bool(e.state & 0x1)
+        h = None if (shift or self.extra) else self._hit_handle(e.x, e.y)
         px, py = self.to_page(e.x, e.y)
+        if not h and self._page_grip_hit(e.x, e.y):
+            self._act = dict(mode="length", start=self.page["height"], py=py, new=self.page["height"],
+                             changed=False)
+            self.hint("Drag down to make the page longer, up to make it shorter.")
+            return
         if h:
             el = self.sel_el()
         else:
             el = self._hit(px, py)
-            if not el:
-                if self.selected:
+            if not el:  # empty spot: drag a box to select several things
+                base = [x["id"] for x in self.sel_els()] if shift else []
+                if self.selected and not shift:
                     self.select_none()
+                self._act = dict(mode="band", px=px, py=py, base=base, changed=False)
+                return
+            if shift:
+                self._toggle_sel(el)
                 self._act = None
                 return
-            if el["id"] != self.selected:
+            if el["id"] not in [x["id"] for x in self.sel_els()]:
                 self.selected = el["id"]
                 self.draw_selection()
                 self.show_props()
-        self._act = dict(mode="resize" if h else "move", handle=h, el=el, px=px, py=py,
+        group = [el] if h else [x for x in self.sel_els() if not x.get("locked")]
+        self._act = dict(mode="resize" if h else "move", handle=h, el=el, px=px, py=py, group=group,
+                         origs={x["id"]: (x["x"], x["y"]) for x in group},
                          orig=(el["x"], el["y"], el["w"], el["h"]), before=self._snapshot(), changed=False)
 
     def _on_motion(self, e):
@@ -1791,6 +2176,38 @@ class App(tk.Tk):
         if not a:
             return
         px, py = self.to_page(e.x, e.y)
+        if a["mode"] == "length":  # show where the new bottom will be; applied on release
+            low = self._content_bottom()
+            new = int(max(low, self.MIN_PAGE_H, min(self.MAX_PAGE_H, a["start"] + py - a["py"])))
+            new = (new + 9) // 10 * 10
+            a["new"], a["changed"] = new, new != a["start"]
+            c = self.canvas
+            c.delete("lengthguide")
+            ox, oy = self._page_origin()
+            y = oy + new * self.zoom
+            W = int(self.page["width"]) * self.zoom
+            c.create_line(ox, y, ox + W, y, fill="#ff0000", width=2, dash=(6, 3), tags="lengthguide")
+            c.create_text(ox + W / 2, y - 4, anchor="s", fill="#ff0000", font=UI_BOLD,
+                          text=f" {new} px ", tags="lengthguide")
+            c.create_text(ox + W / 2 + 1, y - 3, anchor="s", fill="#ffffff", font=UI_BOLD,
+                          text=f" {new} px ", tags="lengthguide")
+            c.tag_raise("lengthguide")
+            msg = f"New page length: {new} pixels"
+            if new == low and a["start"] + py - a["py"] < low:
+                msg += "  (can't go shorter: items are in the way)"
+            self.hint(msg)
+            self._update_scrollregion_for(new)
+            return
+        if a["mode"] == "band":
+            c = self.canvas
+            c.delete("band")
+            x0, y0 = self.to_canvas(min(a["px"], px), min(a["py"], py))
+            x1, y1 = self.to_canvas(max(a["px"], px), max(a["py"], py))
+            c.create_rectangle(x0, y0, x1, y1, outline="#ffffff", tags="band")
+            c.create_rectangle(x0, y0, x1, y1, outline="#000080", dash=(4, 3), tags="band")
+            a["box"] = (min(a["px"], px), min(a["py"], py), max(a["px"], px), max(a["py"], py))
+            a["changed"] = True
+            return
         dx, dy = px - a["px"], py - a["py"]
         el = a["el"]
         ox, oy, ow, oh = a["orig"]
@@ -1798,7 +2215,14 @@ class App(tk.Tk):
             nx, ny = self._snap(ox + dx), self._snap(oy + dy)
             if (nx, ny) == (el["x"], el["y"]):
                 return
-            el["x"], el["y"] = nx, ny
+            ddx, ddy = nx - ox, ny - oy
+            for g in a["group"]:
+                gx, gy = a["origs"][g["id"]]
+                g["x"], g["y"] = gx + ddx, gy + ddy
+                if g is not el:
+                    self.redraw_element(g)
+            if el.get("locked"):  # dragging a locked item in a group moves only the others
+                el["x"], el["y"] = ox, oy
             self.hint("Moving...  (tip: arrow keys nudge, Shift+arrows nudge further)")
         else:
             h = a["handle"]
@@ -1839,13 +2263,30 @@ class App(tk.Tk):
 
     def _on_release(self, e):
         a, self._act = self._act, None
+        if a and a["mode"] == "length":
+            self.canvas.delete("lengthguide")
+            if a["changed"]:
+                self.set_page_height(a["new"])
+            else:
+                self._update_scrollregion()
+            return
+        if a and a["mode"] == "band":
+            self.canvas.delete("band")
+            if a["changed"] and a.get("box"):
+                bx0, by0, bx1, by1 = a["box"]
+                inside = [el["id"] for el in self.page["elements"]
+                          if not el.get("hidden") and not el.get("locked")
+                          and el["x"] < bx1 and el["x"] + el["w"] > bx0 and el["y"] < by1 and el["y"] + el["h"] > by0]
+                self.set_selection(a["base"] + [i for i in inside if i not in a["base"]])
+            return
         if not a or not a["changed"]:
             return
         self.undo_stack.append(a["before"])
         self.redo_stack.clear()
         self._undo_key = None
         old_h = self.page["height"]
-        self._grow_page(a["el"])
+        for g in a.get("group") or [a["el"]]:
+            self._grow_page(g)
         self.mark_dirty()
         if self.page["height"] != old_h:
             self.redraw()
@@ -1874,9 +2315,10 @@ class App(tk.Tk):
         el = self._hit(px, py)
         m = tk.Menu(self, tearoff=0, bg=GRAY, activebackground=NAVY, activeforeground=WHITE)
         if el:
-            self.selected = el["id"]
-            self.draw_selection()
-            self.show_props()
+            if el["id"] not in [x["id"] for x in self.sel_els()]:
+                self.selected = el["id"]
+                self.draw_selection()
+                self.show_props()
             m.add_command(label="Cut", command=self.cut)
             m.add_command(label="Copy", command=self.copy)
             m.add_command(label="Duplicate", command=self.duplicate)
@@ -1888,6 +2330,7 @@ class App(tk.Tk):
             m.add_command(label="Send to Back", command=lambda: self.restack("back"))
             m.add_separator()
             m.add_command(label="Center Horizontally", command=self.center_selected)
+            m.add_cascade(label="Arrange", menu=self._arrange_menu(m))
             if el["type"] in ("image", "clipart", "badge"):
                 m.add_command(label="Reset to Natural Size", command=self.natural_size)
             if self.project["pages"][1:]:
@@ -1941,6 +2384,7 @@ class App(tk.Tk):
         b("<Control-x>", guard(self.cut))
         b("<Control-v>", guard(self.paste))
         b("<Control-d>", guard(self.duplicate))
+        b("<Control-a>", guard(self.select_all))
         b("<Delete>", guard(self.delete_selected))
         b("<BackSpace>", guard(self.delete_selected))
         b("<Escape>", guard(self.select_none))
@@ -1957,23 +2401,25 @@ class App(tk.Tk):
         self.show_props()
 
     def nudge(self, dx, dy):
-        el = self.sel_el()
-        if not el or el.get("locked"):
+        group = [g for g in self.sel_els() if not g.get("locked")]
+        if not group:
             return
-        self.push_undo(("nudge", el["id"]))
-        el["x"] += dx
-        el["y"] += dy
-        self._grow_page(el)
+        self.push_undo(("nudge", tuple(g["id"] for g in group)))
+        for g in group:
+            g["x"] += dx
+            g["y"] += dy
+            self._grow_page(g)
+            self.redraw_element(g)
         self.mark_dirty()
-        self.redraw_element(el)
-        self._sync_geometry(el)
+        self._sync_geometry(group[0])
 
     def delete_selected(self):
-        el = self.sel_el()
-        if not el:
+        group = self.sel_els()
+        if not group:
             return
         self.push_undo()
-        self.page["elements"].remove(el)
+        for el in group:
+            self.page["elements"].remove(el)
         self.selected = None
         self.mark_dirty()
         self.redraw()
@@ -1981,9 +2427,10 @@ class App(tk.Tk):
         self.hint("Deleted. (Ctrl+Z brings it back)")
 
     def copy(self):
-        el = self.sel_el()
-        if el:
-            self.clipboard = copy.deepcopy(el)
+        group = self.sel_els()
+        if group:
+            order = {e["id"]: i for i, e in enumerate(self.page["elements"])}
+            self.clipboard = copy.deepcopy(sorted(group, key=lambda g: order[g["id"]]))
             self.hint("Copied. Paste with Ctrl+V - even on another page!")
 
     def cut(self):
@@ -1994,46 +2441,57 @@ class App(tk.Tk):
     def paste(self, at=None):
         if not self.clipboard:
             return
-        el = copy.deepcopy(self.clipboard)
-        model.renew(el)
+        els = copy.deepcopy(self.clipboard)
+        for el in els:
+            model.renew(el)
+        bx0, by0, bx1, by1 = self._bounds(els)
         if at:
-            el["x"], el["y"] = self._snap(at[0] - el["w"] / 2), self._snap(at[1] - el["h"] / 2)
-        elif any(e["x"] == el["x"] and e["y"] == el["y"] for e in self.page["elements"]):
-            el["x"] += GRID * 2
-            el["y"] += GRID * 2
-        self.clipboard = copy.deepcopy(el)
+            dx = self._snap(at[0] - (bx1 - bx0) / 2) - bx0
+            dy = self._snap(at[1] - (by1 - by0) / 2) - by0
+        elif any(e["x"] == els[0]["x"] and e["y"] == els[0]["y"] for e in self.page["elements"]):
+            dx = dy = GRID * 2
+        else:
+            dx = dy = 0
+        for el in els:
+            el["x"] += dx
+            el["y"] += dy
+        self.clipboard = copy.deepcopy(els)
         self.push_undo()
-        self.page["elements"].append(el)
-        self._grow_page(el)
-        self.selected = el["id"]
+        for el in els:
+            self.page["elements"].append(el)
+            self._grow_page(el)
         self.mark_dirty()
         self.redraw()
-        self.show_props()
+        self.set_selection([el["id"] for el in els])
 
     def duplicate(self):
-        el = self.sel_el()
-        if not el:
+        group = self.sel_els()
+        if not group:
             return
-        new = copy.deepcopy(el)
-        model.renew(new)
-        new["x"] += GRID * 2
-        new["y"] += GRID * 2
+        order = {e["id"]: i for i, e in enumerate(self.page["elements"])}
         self.push_undo()
-        self.page["elements"].append(new)
-        self._grow_page(new)
-        self.selected = new["id"]
+        new_ids = []
+        for el in sorted(group, key=lambda g: order[g["id"]]):
+            new = copy.deepcopy(el)
+            model.renew(new)
+            new["x"] += GRID * 2
+            new["y"] += GRID * 2
+            self.page["elements"].append(new)
+            self._grow_page(new)
+            new_ids.append(new["id"])
         self.mark_dirty()
         self.redraw()
-        self.show_props()
+        self.set_selection(new_ids)
 
     def copy_to_page(self, idx):
-        el = self.sel_el()
-        if not el:
+        group = self.sel_els()
+        if not group:
             return
-        new = copy.deepcopy(el)
-        model.renew(new)
         self.push_undo()
-        self.project["pages"][idx]["elements"].append(new)
+        for el in group:
+            new = copy.deepcopy(el)
+            model.renew(new)
+            self.project["pages"][idx]["elements"].append(new)
         self.mark_dirty()
         self.hint(f"Copied to page '{self.project['pages'][idx]['title']}'.")
 
@@ -2042,6 +2500,15 @@ class App(tk.Tk):
         if not el:
             return
         els = self.page["elements"]
+        group = self.sel_els()
+        if len(group) > 1 and where in ("front", "back"):
+            self.push_undo()
+            keep = [e for e in els if e in group]  # keep their order among themselves
+            rest = [e for e in els if e not in group]
+            els[:] = rest + keep if where == "front" else keep + rest
+            self.mark_dirty()
+            self.redraw()
+            return
         i = els.index(el)
         self.push_undo()
         els.remove(el)
@@ -2056,7 +2523,99 @@ class App(tk.Tk):
         self.mark_dirty()
         self.redraw()
 
+    def align(self, kind):
+        """Line up the selected items with each other (or with the page, if only one is selected)."""
+        group = [g for g in self.sel_els() if not g.get("locked")]
+        if not group:
+            self.hint("Select some items first (Shift+click, or drag a box around them).")
+            return
+        first = self.sel_els()[0]
+        pw = int(self.page["width"])
+        if len(group) == 1 or kind == "center_page":
+            rx0, ry0, rx1, ry1 = 0, 0, pw, self.page["height"]
+        else:
+            rx0, ry0, rx1, ry1 = self._bounds(group)
+        if kind in ("dist_h", "dist_v") and len(group) < 3:
+            self.hint("Spacing needs 3 or more items selected.")
+            return
+        self.push_undo()
+        if kind == "left":
+            for g in group:
+                g["x"] = rx0
+        elif kind == "right":
+            for g in group:
+                g["x"] = rx1 - g["w"]
+        elif kind == "hcenter":
+            for g in group:
+                g["x"] = int(round((rx0 + rx1 - g["w"]) / 2))
+        elif kind == "top":
+            for g in group:
+                g["y"] = ry0
+        elif kind == "bottom":
+            for g in group:
+                g["y"] = ry1 - g["h"]
+        elif kind == "vmiddle":
+            for g in group:
+                g["y"] = int(round((ry0 + ry1 - g["h"]) / 2))
+        elif kind == "center_page":
+            bx0, _, bx1, _ = self._bounds(group)
+            dx = int(round((pw - (bx1 - bx0)) / 2)) - bx0
+            for g in group:
+                g["x"] += dx
+        elif kind in ("dist_h", "dist_v"):
+            pos, size, lo, hi = ("x", "w", rx0, rx1) if kind == "dist_h" else ("y", "h", ry0, ry1)
+            order = sorted(group, key=lambda g: g[pos] + g[size] / 2)
+            gap = (hi - lo - sum(g[size] for g in order)) / (len(order) - 1)
+            at = lo
+            for g in order:
+                g[pos] = int(round(at))
+                at += g[size] + gap
+        elif kind in ("same_w", "same_h", "same_size"):
+            for g in group:
+                if kind in ("same_w", "same_size"):
+                    g["w"] = first["w"]
+                if kind in ("same_h", "same_size"):
+                    g["h"] = first["h"]
+        for g in group:
+            self._grow_page(g)
+        self.mark_dirty()
+        self.redraw()
+        if self.sel_el():
+            self._sync_geometry(self.sel_el())
+        label = next(lbl for k, lbl, _ in art.ALIGN_TOOLS if k == kind)
+        self.hint(f"{label}: done." + ("  (Lined up with the page; select more items to line them up with each "
+                                       "other.)" if len(group) == 1 and kind not in ("center_page",) else ""))
+
+    def _arrange_menu(self, parent):
+        m = tk.Menu(parent, tearoff=0, bg=GRAY, activebackground=NAVY, activeforeground=WHITE)
+        self._align_icons = getattr(self, "_align_icons", None) or {
+            k: ImageTk.PhotoImage(art.align_icon(k)) for k, _, _ in art.ALIGN_TOOLS}
+        names = {"left": "Align Left Edges", "hcenter": "Align Centres", "right": "Align Right Edges",
+                 "top": "Align Tops", "vmiddle": "Align Middles", "bottom": "Align Bottoms",
+                 "dist_h": "Space Evenly Across", "dist_v": "Space Evenly Down",
+                 "center_page": "Centre on Page", "same_w": "Same Width", "same_h": "Same Height",
+                 "same_size": "Same Size"}
+        for i, (k, _, _) in enumerate(art.ALIGN_TOOLS):
+            if i in (6, 8, 9):
+                m.add_separator()
+            m.add_command(label=names[k], image=self._align_icons[k], compound="left",
+                          command=lambda k=k: self.align(k))
+        return m
+
+    def _align_buttons(self, parent, kinds, cols=6):
+        self._align_icons = getattr(self, "_align_icons", None) or {
+            k: ImageTk.PhotoImage(art.align_icon(k)) for k, _, _ in art.ALIGN_TOOLS}
+        tips = {k: (lbl, tip) for k, lbl, tip in art.ALIGN_TOOLS}
+        for i, k in enumerate(kinds):
+            b = tk.Button(parent, image=self._align_icons[k], bg=GRAY, relief="raised", bd=2,
+                          activebackground="#d4d0c8", highlightthickness=0, command=lambda k=k: self.align(k))
+            b.grid(row=i // cols, column=i % cols, padx=1, pady=1)
+            Tooltip(b, f"{tips[k][0]}: {tips[k][1]}")
+
     def center_selected(self):
+        if len(self.sel_els()) > 1:
+            self.align("center_page")
+            return
         el = self.sel_el()
         if not el:
             return
@@ -2076,10 +2635,12 @@ class App(tk.Tk):
             size = (88, 31)
         else:
             try:
-                with Image.open(el["src"]) as im:
-                    size = im.size
-            except (OSError, KeyError, AttributeError):
+                size = imagefx.source_size(el)  # after any crop or turn
+            except (OSError, KeyError, AttributeError, TypeError):
                 return
+            if el.get("frame", "none") != "none":
+                l, t, r, b = imagefx._insets(el["frame"], el.get("frame_size", 10), *size)
+                size = (size[0] + l + r, size[1] + t + b)
             mw = int(self.page["width"])
             if size[0] > mw:
                 size = (mw, int(size[1] * mw / size[0]))
@@ -2110,8 +2671,13 @@ class App(tk.Tk):
         cur = self.page
         page = model.new_page(name.strip() or "Page")
         for k in ("theme", "bg_pattern", "bg_image", "bg_mode", "bg_fixed", "bg_color", "text_color", "link_color",
-                  "vlink_color", "heading_color", "font", "effect", "width"):
+                  "vlink_color", "heading_color", "font", "effect", "width", "layout", "side_size", "top_size",
+                  "side_color", "side_pattern", "side_edge"):
             page[k] = cur[k]
+        if cur.get("role") == "menu":  # a new ordinary page shouldn't be menu-sized
+            home = model.content_pages(self.project)[0]
+            page["width"] = home["width"]
+            page["elements"] = []
         # bring along any nav bars so the new page is linked up straight away
         for el in cur["elements"]:
             if el["type"] == "navbar":
@@ -2130,6 +2696,7 @@ class App(tk.Tk):
         page = copy.deepcopy(self.page)
         page["id"] = model.uid()
         page["title"] += " (copy)"
+        page.pop("role", None)  # only one Menu frame per site
         for el in page["elements"]:
             model.renew(el)
         self.project["pages"].insert(self.page_idx + 1, page)
@@ -2147,12 +2714,14 @@ class App(tk.Tk):
             self.refresh_all()
 
     def delete_page(self):
-        if len(self.project["pages"]) == 1:
+        if len(model.content_pages(self.project)) == 1 and self.page.get("role") != "menu":
             messagebox.showinfo(APP, "A web site needs at least one page!", parent=self)
             return
         if not messagebox.askyesno(APP, f"Delete the page '{self.page['title']}'?", parent=self):
             return
         self.push_undo()
+        if self.page.get("role") == "menu":
+            self.project["frames"] = "off"
         del self.project["pages"][self.page_idx]
         self.page_idx = max(0, self.page_idx - 1)
         self.selected = None
@@ -2182,6 +2751,108 @@ class App(tk.Tk):
         self.show_props()
         self.hint(f"Theme '{name}' applied to this page. (Themes > Apply to All Pages to match the rest)")
 
+    # ------------------------------------------------------------ layouts and frames
+    def set_layout(self, kind):
+        if self.page.get("layout", "none") == kind:
+            return
+        self.push_undo()
+        self.page["layout"] = kind
+        self.mark_dirty()
+        self.redraw()
+        self.after_idle(self.show_props)
+        names = {k: lbl for k, lbl, _ in model.PAGE_LAYOUTS}
+        self.hint(f"Page layout: {names[kind]}. Change its colour, pattern and size below. "
+                  "Drop things on the sidebar like anywhere else.")
+
+    def navbar_to_sidebar(self):
+        boxes = {n: (x0, y0, x1, y1) for n, x0, y0, x1, y1 in model.layout_boxes(self.page)}
+        if "side" not in boxes:
+            return
+        x0, y0, x1, y1 = boxes["side"]
+        nav = next((e for e in self.page["elements"] if e["type"] == "navbar"), None)
+        self.push_undo()
+        if nav is None:
+            nav = model.new_element("navbar")
+            self.page["elements"].append(nav)
+        n = max(1, len(model.content_pages(self.project)))
+        nav.update(orientation="vertical", x=x0 + 12, y=y0 + 20, w=max(40, x1 - x0 - 24), h=min(n * 44, y1 - y0 - 40))
+        self.mark_dirty()
+        self.redraw()
+        self.selected = nav["id"]
+        self.draw_selection()
+        self.show_props()
+        self.hint("Nav Bar moved into the sidebar and turned to run downwards.")
+
+    def go_to_menu_page(self):
+        menu = model.menu_page(self.project)
+        if menu:
+            self.page_idx = self.project["pages"].index(menu)
+            self.selected = None
+            self.refresh_all()
+
+    def set_frames(self, mode):
+        proj = self.project
+        menu = model.menu_page(proj)
+        cur = proj.get("frames", "off") if menu else "off"
+        if mode == cur:
+            return
+        if mode == "off":
+            if menu is not None:
+                r = messagebox.askyesnocancel(
+                    APP, "Turn frames off.\n\nDelete the Menu page too?\n\n"
+                         "Yes = delete it.  No = keep it as an ordinary page.", parent=self)
+                if r is None:
+                    return
+                self.push_undo()
+                if r:
+                    proj["pages"].remove(menu)
+                else:
+                    menu.pop("role", None)
+                    menu["width"] = self.page["width"] if self.page is not menu else "800"
+            else:
+                self.push_undo()
+            proj["frames"] = "off"
+            self.page_idx = min(self.page_idx, len(proj["pages"]) - 1)
+            self.selected = None
+            self.mark_dirty()
+            self.refresh_all()
+            self.hint("Frames are off. Each page stands on its own again.")
+            return
+        self.push_undo()
+        proj["frames"] = mode
+        home = model.content_pages(proj)[0]
+        created = menu is None
+        if created:
+            menu = model.new_page("Menu")
+            for k in ("theme", "bg_pattern", "bg_image", "bg_mode", "bg_color", "text_color", "link_color",
+                      "vlink_color", "heading_color", "font"):
+                menu[k] = home[k]
+            menu["role"] = "menu"
+            heading = model.new_element("heading", 0, 12)
+            heading.update(text="Menu", size=24, effect="shadow")
+            menu["elements"] += [heading, model.new_element("navbar")]
+            proj["pages"].append(menu)
+        n = max(1, len(model.content_pages(proj)))
+        heading = next((e for e in menu["elements"] if e["type"] == "heading"), None)
+        nav = next((e for e in menu["elements"] if e["type"] == "navbar"), None)
+        if mode == "left":
+            menu["width"], menu["height"] = "180", max(600, n * 44 + 100)
+            if heading:
+                heading.update(x=10, y=12, w=160, h=40)
+            if nav:
+                nav.update(orientation="vertical", x=15, y=70, w=150, h=n * 44)
+        else:
+            menu["width"], menu["height"] = str(home["width"]), 110
+            if heading:
+                heading.update(x=20, y=8, w=int(home["width"]) - 40, h=40)
+            if nav:
+                nav.update(orientation="horizontal", x=20, y=60, w=int(home["width"]) - 40, h=40)
+        self.mark_dirty()
+        self.refresh_all()
+        names = {k: lbl for k, lbl, _ in model.FRAME_MODES}
+        self.hint(f"Frames: {names[mode]}. " + ("A 'Menu' page was added - it's the frame that stays put. "
+                                                "Edit it in the Pages list." if created else ""))
+
     def theme_all_pages(self):
         self.push_undo()
         cur = self.page
@@ -2202,6 +2873,13 @@ class App(tk.Tk):
         self._text_widget = None
         self._prop_imgs = []
         el = self.sel_el()
+        group = self.sel_els()
+        if len(group) > 1:
+            self._multi_props(inner, group)
+            inner.columnconfigure(1, weight=1)
+            self.props.top()
+            self._loading = False
+            return
         if el:
             spec = model.ELEMENTS[el["type"]]
             self.props_title.winfo_children()[0].configure(text=f" Properties - {spec['label']}")
@@ -2214,10 +2892,29 @@ class App(tk.Tk):
             tk.Label(inner, text="Click an item on the page to change it.\nThese settings are for the whole page.",
                      bg=GRAY, fg="#404040", justify="left").grid(row=0, column=0, columnspan=2, sticky="w",
                                                                    padx=4, pady=(4, 2))
-            schema = model.PAGE_SCHEMA
+            schema = model.MENU_PAGE_SCHEMA if self.page.get("role") == "menu" else model.PAGE_SCHEMA
             target = self.page
         row = 1
         for key, kind, label, opts in schema:
+            if el and el["type"] == "image":
+                if key in ("frame_size", "frame_color") and el.get("frame", "none") == "none":
+                    continue
+                if key == "frame_color" and el.get("frame") in imagefx.FRAMES_WITHOUT_COLOR:
+                    continue
+            if not el:
+                if key == "height" and self.page.get("role") == "menu" and self.project.get("frames") == "top":
+                    continue  # "Menu size" sets it
+                lay = self.page.get("layout", "none")
+                if key.startswith("side_") and lay == "none":
+                    continue
+                if key == "side_size" and lay not in ("left", "right", "top-left"):
+                    continue
+                if key == "top_size" and lay not in ("top", "top-left"):
+                    continue
+                if key in ("layout", "frames"):
+                    tk.Frame(inner, height=2, bd=1, relief="sunken").grid(row=row, column=0, columnspan=2,
+                                                                          sticky="ew", pady=6, padx=4)
+                    row += 1
             if key == "x":
                 tk.Frame(inner, height=2, bd=1, relief="sunken").grid(row=row, column=0, columnspan=2,
                                                                       sticky="ew", pady=6, padx=4)
@@ -2234,9 +2931,47 @@ class App(tk.Tk):
                              ("Centre", self.center_selected), ("Copy", self.duplicate),
                              ("Delete", self.delete_selected)]:
                 bevel_button(bar, txt, cmd).pack(side="left", padx=1)
+            row += 1
+            tk.Label(inner, text="Line up with the page:", bg=GRAY, fg="#404040").grid(
+                row=row, column=0, columnspan=2, sticky="w", padx=4, pady=(6, 0))
+            row += 1
+            ab = tk.Frame(inner, bg=GRAY)
+            ab.grid(row=row, column=0, columnspan=2, sticky="w", padx=4, pady=(0, 6))
+            self._align_buttons(ab, ["left", "hcenter", "right", "top", "vmiddle", "bottom"])
         inner.columnconfigure(1, weight=1)
         self.props.top()
         self._loading = False
+
+    def _multi_props(self, inner, group):
+        self.props_title.winfo_children()[0].configure(text=f" Properties - {len(group)} items")
+        kinds = {}
+        for g in group:
+            label = model.ELEMENTS[g["type"]]["label"]
+            kinds[label] = kinds.get(label, 0) + 1
+        what = ", ".join(f"{n} {k}" for k, n in kinds.items())
+        tk.Label(inner, text=f"Selected: {what}.\nShift+click to add or remove items. Drag any of them to "
+                             "move them all.", bg=GRAY, fg="#404040", wraplength=270, justify="left").grid(
+            row=0, column=0, columnspan=2, sticky="w", padx=4, pady=(4, 6))
+        sections = [("Line up", ["left", "hcenter", "right", "top", "vmiddle", "bottom"]),
+                    ("Spread out", ["dist_h", "dist_v", "center_page"]),
+                    ("Match size (to the blue-outlined one)", ["same_w", "same_h", "same_size"])]
+        row = 1
+        for title, kinds_ in sections:
+            tk.Label(inner, text=title + ":", bg=GRAY, font=UI_BOLD).grid(row=row, column=0, columnspan=2,
+                                                                          sticky="w", padx=4)
+            row += 1
+            f = tk.Frame(inner, bg=GRAY)
+            f.grid(row=row, column=0, columnspan=2, sticky="w", padx=4, pady=(0, 6))
+            self._align_buttons(f, kinds_)
+            row += 1
+        tk.Frame(inner, height=2, bd=1, relief="sunken").grid(row=row, column=0, columnspan=2, sticky="ew",
+                                                              pady=6, padx=4)
+        row += 1
+        bar = tk.Frame(inner, bg=GRAY)
+        bar.grid(row=row, column=0, columnspan=2, sticky="w", padx=4)
+        for txt, cmd in [("Front", lambda: self.restack("front")), ("Back", lambda: self.restack("back")),
+                         ("Copy", self.duplicate), ("Delete", self.delete_selected)]:
+            bevel_button(bar, txt, cmd).pack(side="left", padx=1)
 
     def _prop_row(self, parent, row, target, key, kind, label, opts):
         tk.Label(parent, text=label + ":", bg=GRAY, anchor="e").grid(row=row, column=0, sticky="ne", padx=(4, 4),
@@ -2270,10 +3005,39 @@ class App(tk.Tk):
                     v = int(var.get())
                 except ValueError:
                     return
-                setter(max(lo, min(hi, v)))
+                if v >= lo:  # wait while a number is still being typed ("1" on the way to "150")
+                    setter(min(hi, v))
             var.trace_add("write", on_int)
             if key in ("x", "y", "w", "h"):
                 self._geom_vars[key] = var
+
+        elif kind == "pageheight":
+            lo, hi = opts
+            var = tk.StringVar(value=str(val))
+            top, btns = tk.Frame(cell, bg=GRAY), tk.Frame(cell, bg=GRAY)
+            top.pack(anchor="w")
+            btns.pack(anchor="w", pady=(2, 0))
+            s = tk.Spinbox(top, from_=lo, to=hi, increment=100, textvariable=var, width=6, bg=WHITE,
+                           relief="sunken", bd=2)
+            s.pack(side="left")
+            tk.Label(top, text="pixels", bg=GRAY).pack(side="left", padx=(3, 0))
+
+            def on_height(*a):
+                try:
+                    v = int(var.get())
+                except ValueError:
+                    return
+                if lo <= v <= hi and v != self.page["height"]:
+                    self.push_undo(("page-height", self.page["id"]))
+                    self.page["height"] = v
+                    self.mark_dirty()
+                    self.redraw()
+            var.trace_add("write", on_height)
+            for txt, cmd, tip in [("Longer", self.page_longer, "Add 500 pixels to the bottom of the page"),
+                                  ("Fit", self.page_fit, "Make the page just long enough for what's on it")]:
+                b = bevel_button(btns, txt, cmd, tip=tip)
+                b.configure(padx=3)
+                b.pack(side="left", padx=(0, 2))
 
         elif kind == "bool":
             var = tk.BooleanVar(value=bool(val))
@@ -2322,6 +3086,105 @@ class App(tk.Tk):
         elif kind == "link":
             self._link_row(cell, target, key, val)
 
+        elif kind in ("pagelayout", "frames"):
+            if kind == "pagelayout":
+                options, cur = model.PAGE_LAYOUTS, val or "none"
+            else:
+                options, cur = model.FRAME_MODES, self.project.get("frames", "off") if \
+                    model.menu_page(self.project) else "off"
+            grid = tk.Frame(cell, bg=GRAY)
+            grid.pack(anchor="w")
+            for i, (k, label, tip) in enumerate(options):
+                ph = ImageTk.PhotoImage(art.layout_icon(k, frames=kind == "frames"))
+                self._prop_imgs.append(ph)
+                on = k == cur
+                cmd = (lambda k=k: self.set_layout(k)) if kind == "pagelayout" else (lambda k=k: self.set_frames(k))
+                b = tk.Button(grid, image=ph, text=label, compound="top", font=("DejaVu Sans", 7),
+                              relief="sunken" if on else "raised", bd=2, bg=NAVY if on else GRAY,
+                              fg=WHITE if on else "#000000", activebackground="#d4d0c8", highlightthickness=0,
+                              padx=1, pady=1, width=44, command=cmd)
+                b.grid(row=i // 3, column=i % 3, padx=1, pady=1)
+                Tooltip(b, tip)
+            if kind == "pagelayout" and cur in ("left", "right", "top-left"):
+                bevel_button(cell, "Nav Bar into sidebar", self.navbar_to_sidebar,
+                             tip="Put a Nav Bar down the sidebar (makes one if there isn't one)").pack(
+                    anchor="w", pady=(3, 0))
+            if kind == "frames":
+                if cur != "off":
+                    var = tk.BooleanVar(value=bool(self.project.get("frame_border", True)))
+
+                    def on_border():
+                        self.push_undo()
+                        self.project["frame_border"] = var.get()
+                        self.mark_dirty()
+                    tk.Checkbutton(cell, text="Frame borders", variable=var, bg=GRAY,
+                                   activebackground=GRAY, command=on_border).pack(anchor="w")
+                    if self.page.get("role") != "menu":
+                        bevel_button(cell, "Edit the Menu frame", self.go_to_menu_page).pack(anchor="w")
+                tk.Label(cell, text="(for the whole site)", bg=GRAY, fg="#606060",
+                         font=("DejaVu Sans", 8)).pack(anchor="w")
+
+        elif kind == "sidepattern":
+            items = [("none", Image.new("RGB", (40, 30), target.get("side_color") or "#000080"), "No pattern")]
+            for k, lbl in art.BACKGROUNDS.items():
+                tile = art.background(k)
+                img = Image.new("RGB", (40, 30), target.get("side_color") or "#000080")
+                if tile:
+                    for x in range(0, 40, tile.width):
+                        for y in range(0, 30, tile.height):
+                            img.paste(tile, (x, y))
+                items.append((k, img, lbl))
+            self._image_grid(cell, items, val or "none", 4, (32, 24),
+                             lambda k: self.set_prop(target, "side_pattern", k, rebuild=True))
+
+        elif kind == "menusize":
+            mode = self.project.get("frames", "left")
+            k, lo, hi, label = ("height", 30, 600, "tall") if mode == "top" else ("width", 60, 500, "wide")
+            var = tk.StringVar(value=str(int(target[k])))
+            sp = tk.Spinbox(cell, from_=lo, to=hi, increment=10, textvariable=var, width=6, bg=WHITE,
+                            relief="sunken", bd=2)
+            sp.pack(side="left")
+            tk.Label(cell, text=f"pixels {label}", bg=GRAY).pack(side="left", padx=3)
+
+            def on_size(*a):
+                try:
+                    v = int(var.get())
+                except ValueError:
+                    return
+                if lo <= v <= hi:
+                    self.push_undo(("menu-size", target["id"]))
+                    target[k] = str(v) if k == "width" else v
+                    self.mark_dirty()
+                    self.redraw()
+            var.trace_add("write", on_size)
+
+        elif kind == "picedit":
+            self._picedit_row(cell, target)
+
+        elif kind in ("filter", "frame"):
+            if kind == "filter":
+                items = imagefx.filter_previews(target)
+            else:
+                items = imagefx.frame_previews(target)
+            grid = tk.Frame(cell, bg=GRAY)
+            grid.pack(anchor="w")
+            labels = {k: lbl for k, lbl, *_ in (imagefx.FILTERS if kind == "filter" else imagefx.FRAMES)}
+            cur = val or "none"
+            for i, (k, img, tip) in enumerate(items):
+                ph = ImageTk.PhotoImage(img)
+                self._prop_imgs.append(ph)
+                on = k == cur
+                b = tk.Button(grid, image=ph, text=labels[k], compound="top", font=("DejaVu Sans", 7),
+                              relief="sunken" if on else "raised", bd=2, bg=NAVY if on else GRAY,
+                              fg=WHITE if on else "#000000", activebackground="#d4d0c8", highlightthickness=0,
+                              padx=1, pady=1, width=50,
+                              command=lambda k=k: self._pick_fx(target, key, k))
+                b.grid(row=i // 3, column=i % 3, padx=1, pady=1)
+                Tooltip(b, tip)
+            if kind == "filter" and not target.get("src"):
+                tk.Label(cell, text="(choose a picture first)", bg=GRAY, fg="#606060",
+                         font=("DejaVu Sans", 8)).pack(anchor="w")
+
         elif kind == "bgmode":
             cur = val or "tile"
             grid = tk.Frame(cell, bg=GRAY)
@@ -2360,6 +3223,86 @@ class App(tk.Tk):
                     items.append((k, img, lbl))
                 cols, size = 3, (40, 30)
             self._image_grid(cell, items, val, cols, size, lambda k: self._pick_art(target, key, kind, k))
+
+    # ---- picture editing
+    def _pick_fx(self, el, key, value):
+        if el.get(key) == value:
+            return
+        self.push_undo()
+        el[key] = value
+        if key == "frame" and value != "none":
+            el["frame_color"] = imagefx.FRAME_COLORS[value]
+        self.mark_dirty()
+        self.redraw_element(el)
+        self.after_idle(self.show_props)
+        names = {k: lbl for k, lbl, *_ in (imagefx.FILTERS if key == "filter" else imagefx.FRAMES)}
+        self.hint(f"{'Filter' if key == 'filter' else 'Frame'}: {names[value]}")
+
+    def _picedit_row(self, cell, el):
+        top, bot = tk.Frame(cell, bg=GRAY), tk.Frame(cell, bg=GRAY)
+        top.pack(anchor="w")
+        bot.pack(anchor="w", pady=(2, 0))
+        has = bool(el.get("src"))
+        for parent, txt, cmd, tip in [
+                (top, "Crop...", lambda: self.crop_picture(el), "Cut away the edges of the picture"),
+                (top, "⟲", lambda: self.rotate_picture(el, -90), "Turn left"),
+                (top, "⟳", lambda: self.rotate_picture(el, 90), "Turn right"),
+                (top, "↔", lambda: self.flip_picture(el, "flip_h"), "Flip left-right (mirror)"),
+                (top, "↕", lambda: self.flip_picture(el, "flip_v"), "Flip upside down"),
+                (bot, "Undo edits", lambda: self.reset_picture(el), "Remove crop, turns, flips, filter and frame")]:
+            b = bevel_button(parent, txt, cmd, tip=tip)
+            b.configure(padx=3, state="normal" if has else "disabled")
+            b.pack(side="left", padx=(0, 2))
+
+    def _keep_shape(self, el, keep="w"):
+        """After a crop or turn, change the picture's height (or width) to match its new shape."""
+        try:
+            sw, sh = imagefx.source_size(el)
+        except (OSError, KeyError):
+            return
+        l, t, r, b = imagefx._insets(el.get("frame", "none"), el.get("frame_size", 10), el["w"], el["h"]) \
+            if el.get("frame", "none") != "none" else (0, 0, 0, 0)
+        if keep == "w":
+            iw = el["w"] - l - r
+            el["h"] = max(8, int(round(iw * sh / max(1, sw))) + t + b)
+        else:
+            ih = el["h"] - t - b
+            el["w"] = max(8, int(round(ih * sw / max(1, sh))) + l + r)
+
+    def rotate_picture(self, el, deg):
+        self.push_undo()
+        el["rotate"] = (int(el.get("rotate") or 0) + deg) % 360
+        cx, cy = el["x"] + el["w"] / 2, el["y"] + el["h"] / 2
+        el["w"], el["h"] = el["h"], el["w"]
+        el["x"], el["y"] = int(cx - el["w"] / 2), int(cy - el["h"] / 2)
+        self._keep_shape(el)
+        self._grow_page(el)
+        self.mark_dirty()
+        self.redraw()
+        self.after_idle(self.show_props)
+
+    def flip_picture(self, el, key):
+        self.push_undo()
+        el[key] = not el.get(key)
+        self.mark_dirty()
+        self.redraw_element(el)
+
+    def reset_picture(self, el):
+        self.push_undo()
+        turned = int(el.get("rotate") or 0) % 180 == 90
+        el.update(crop=[0, 0, 1, 1], rotate=0, flip_h=False, flip_v=False, filter="none", frame="none")
+        if turned:
+            el["w"], el["h"] = el["h"], el["w"]
+        self._keep_shape(el)
+        self.mark_dirty()
+        self.redraw()
+        self.after_idle(self.show_props)
+        self.hint("Picture is back to how it was.")
+
+    def crop_picture(self, el):
+        if not el.get("src") or not os.path.isfile(el["src"]):
+            return
+        CropDialog(self, el)
 
     def _image_grid(self, parent, items, current, cols, size, on_pick):
         for i, (k, img, tip) in enumerate(items):
@@ -2731,6 +3674,8 @@ class App(tk.Tk):
                 return
         self.push_undo()
         target[key] = path
+        if target is not self.page and kind == "image":
+            target.update(crop=[0, 0, 1, 1], rotate=0, flip_h=False, flip_v=False)
         if target is self.page:
             target["theme"] = "(custom)"
         self.mark_dirty()
@@ -2824,6 +3769,8 @@ class App(tk.Tk):
             messagebox.showerror(APP, f"Preview failed:\n{ex}", parent=self)
             return
         target = os.path.join(out, files[self.page["id"]])
+        if model.frames_on(self.project):  # show the pages inside their frames
+            target = os.path.join(out, "index.html")
         self._open_browser(target)
         self.hint("Opened a preview in your web browser." + (" (some files were missing)" if warnings else ""))
 
@@ -2904,9 +3851,25 @@ CHANGING THINGS
   * Right-click an item for more: front/back, copy to another page, etc.
   * Click on empty page space to see the Page Settings: title, theme, colours, mouse effects.
 
+SELECTING SEVERAL THINGS
+  * Shift+click items (on the page or in Layers) to select more than one, or drag a box
+    around them on an empty part of the page. Ctrl+A selects everything.
+  * Drag any of them to move them all. Arrow keys, Delete, Copy and Duplicate work on all of them.
+  * Line them up with the buttons on the right, or the Arrange menu: left / centre / right edges,
+    tops / middles / bottoms, equal spacing, the same size, or centred on the page.
+  * With just one item selected, the line-up buttons line it up with the page instead.
+
+PICTURES
+  * Click a Picture to edit it on the right: Crop..., turn left / right, flip, and Undo edits.
+  * Filter gives it a retro look: web-safe or 16-colour dithering, CGA, Game Boy, 1-bit,
+    sepia, pixelate, posterize, a "crunchy" JPEG, or CRT scanlines.
+  * Frame puts a border round it: 3D, ridge, gold, wood, Polaroid, film strip, stamp, neon,
+    rainbow, drop shadow and more. Pick its size and colour underneath.
+  * Your picture file is never changed. The edited copy is made when you export.
+
 KEYBOARD
   Arrow keys nudge (Shift = further)   Del deletes   Ctrl+D duplicates
-  Ctrl+C / Ctrl+V copy & paste         Ctrl+Z undo   Ctrl+Y redo
+  Ctrl+C / Ctrl+V copy & paste         Ctrl+Z undo   Ctrl+Y redo   Ctrl+A select all
   PgUp / PgDn bring to front / send to back          F5 preview
 
 ZOOM
@@ -2919,6 +3882,12 @@ LAYERS (bottom right)
   * The eye hides a layer (hidden layers are left out of your web site too).
   * The padlock locks a layer so you can't move it by accident.
   * Double-click a layer to give it a name.
+
+PAGE LENGTH
+  * Drag the grey handle under the bottom of the page down to make the page longer.
+  * Or use "Page length" at the top of Page Settings: type a number, or press Longer
+    (+500 pixels) or Fit (just long enough for what's on it). These are in the Page menu too.
+  * Dropping or moving something near the bottom makes the page longer by itself.
 
 BACKGROUNDS
   * Drop a background onto the page, then pick its Layout in Page Settings (right):
@@ -2936,6 +3905,19 @@ FROM THE WEB
     Internet Archive. Drag one onto the page (or onto a Picture to swap it).
   * "Textures" browses Texture Station's classic tiling backgrounds. Drag one onto the page.
   * Downloaded pictures are kept in ~/.local/share/webmaker98/library.
+
+PAGE LAYOUTS (TABLES)
+  * In Page Settings, "Page layout" adds a coloured sidebar down the left or right, a banner
+    across the top, or both - exported as an old-school HTML table behind your page.
+  * Set its width, colour, pattern and edge underneath. "Nav Bar into sidebar" puts your
+    Nav Bar down the sidebar.
+
+FRAMES
+  * "Site frames" (at the bottom of Page Settings) splits the browser window into two frames:
+    a Menu that stays put, and your pages, which change beside it (or under it).
+  * Turning frames on adds a "Menu" page. Edit it like any page - its Nav Bar's links open in
+    the main frame. Turning frames off lets you delete the Menu page or keep it.
+  * With frames on, index.html holds the frames and your home page is home.html.
 
 PAGES
   * Use the Pages list (bottom left) to add pages. The first page is your home page (index.html).
