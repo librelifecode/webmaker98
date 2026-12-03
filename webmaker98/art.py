@@ -894,9 +894,120 @@ def tool_icon(kind):
         d.line((29, 9, 29, 23), fill=(64, 64, 64), width=2)
         d.line((2, 23, 29, 23), fill=(64, 64, 64), width=2)
         _center_text(d, (2, 9, 30, 24), "OK", font(9, "bold"), (0, 0, 0))
+    elif kind == "wordart":
+        from . import wordart
+        img.alpha_composite(wordart.render(dict(text="Aa", shape="straight", wa_font="Chunky", fill="rainbow",
+                                                outline=1, depth="3D"), 32, 32))
+    elif kind == "window":
+        d.rectangle((1, 3, 30, 28), fill=(192, 192, 192), outline=(0, 0, 0))
+        d.line((1, 3, 30, 3), fill=(255, 255, 255))
+        d.line((1, 3, 1, 28), fill=(255, 255, 255))
+        d.rectangle((3, 5, 28, 10), fill=(0, 0, 128))
+        d.rectangle((24, 6, 27, 9), fill=(192, 192, 192))
+        d.rectangle((4, 12, 27, 26), fill=(255, 255, 255), outline=(128, 128, 128))
+    elif kind == "table":
+        d.rectangle((2, 4, 29, 27), fill=(255, 255, 255), outline=(64, 64, 64))
+        d.rectangle((3, 5, 28, 10), fill=(0, 0, 128))
+        for y in (11, 16, 21):
+            d.line((3, y, 28, y), fill=(128, 128, 128))
+        for x in (11, 20):
+            d.line((x, 5, x, 26), fill=(128, 128, 128))
+    elif kind == "list":
+        star = bullet_frames("star", 8)[0][0]
+        for i in range(3):
+            img.alpha_composite(star, (2, 3 + i * 10))
+            d.line((13, 7 + i * 10, 28 - (i % 2) * 5, 7 + i * 10), fill=(0, 0, 0), width=2)
+    elif kind == "countdown":
+        d.rectangle((2, 6, 29, 26), fill=(255, 255, 255), outline=(0, 0, 0))
+        d.rectangle((2, 6, 29, 11), fill=(220, 0, 0))
+        _center_text(d, (2, 11, 30, 26), "25", font(12, "bold"), (0, 0, 0))
+    elif kind == "gallery":
+        for i in range(4):
+            x, y = 2 + (i % 2) * 15, 3 + (i // 2) * 14
+            d.rectangle((x, y, x + 12, y + 11), fill=(120, 200, 255), outline=(0, 0, 0))
+            d.polygon([(x + 1, y + 10), (x + 5, y + 5), (x + 11, y + 10)], fill=(40, 140, 40))
     else:
         d.rectangle((4, 4, 28, 28), outline=(0, 0, 0))
     return img
+
+
+# ----------------------------------------------------------------- list bullets
+# (key, label)
+BULLETS = [("star", "Spinning star"), ("flame", "Flame"), ("arrow", "Arrow"), ("ball", "3D ball"),
+           ("heart", "Beating heart"), ("check", "Tick"), ("new", "NEW!"), ("dot", "Dot"), ("number", "1. 2. 3.")]
+BULLET_KEYS = [k for k, _ in BULLETS]
+
+
+@functools.lru_cache(maxsize=64)
+def bullet_frames(kind, size=16):
+    """Animated (or still) list bullet: ([RGBA frames], duration ms). Drawn 4x big, then shrunk."""
+    size = max(8, int(size))
+    S = size * 4
+    frames, dur = [], 100
+
+    def new():
+        return Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    if kind == "star":
+        for i in range(10):
+            img = new()
+            d = ImageDraw.Draw(img)
+            squash = abs(math.cos(math.pi * i / 10))  # spins round like a coin
+            pts = _star_points(S / 2, S / 2, S * 0.48, S * 0.2)
+            pts = [(S / 2 + (x - S / 2) * max(0.08, squash), y) for x, y in pts]
+            d.polygon(pts, fill=(255, 215, 0) if squash > 0.3 else (230, 170, 0), outline=(150, 90, 0))
+            frames.append(img)
+        dur = 80
+    elif kind == "flame":
+        for i in range(6):
+            img = new()
+            d = ImageDraw.Draw(img)
+            _flame_shape(d, S / 2, S * 0.96, S * 0.9, S * 0.75, random.Random(i),
+                         [(255, 60, 0), (255, 150, 0), (255, 240, 120)])
+            frames.append(img)
+        dur = 110
+    elif kind == "arrow":
+        for off in (0, 1, 2, 3, 2, 1):
+            img = new()
+            d = ImageDraw.Draw(img)
+            x0 = S * 0.05 + off * S * 0.06
+            d.polygon([(x0, S * 0.34), (x0 + S * 0.45, S * 0.34), (x0 + S * 0.45, S * 0.15), (x0 + S * 0.8, S * 0.5),
+                       (x0 + S * 0.45, S * 0.85), (x0 + S * 0.45, S * 0.66), (x0, S * 0.66)],
+                      fill=(0, 200, 0), outline=(0, 90, 0))
+            frames.append(img)
+        dur = 90
+    elif kind == "heart":
+        for k in (0.8, 0.9, 1.0, 0.92, 0.84, 0.8):
+            img = new()
+            _heart(ImageDraw.Draw(img), S / 2, S * 0.56, S * 0.95 * k, (230, 0, 60), (120, 0, 30))
+            frames.append(img)
+        dur = 110
+    elif kind == "ball":
+        img = new()
+        d = ImageDraw.Draw(img)
+        for r in range(int(S * 0.45), 0, -1):  # shaded sphere
+            t = r / (S * 0.45)
+            c = (int(255 - 120 * t ** 3), int(60 * (1 - t)), int(60 * (1 - t)))
+            cx, cy = S / 2 - (1 - t) * S * 0.12, S / 2 - (1 - t) * S * 0.12
+            d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=c)
+        frames.append(img)
+    elif kind == "check":
+        img = new()
+        ImageDraw.Draw(img).line([(S * 0.12, S * 0.55), (S * 0.4, S * 0.82), (S * 0.9, S * 0.18)],
+                                 fill=(0, 170, 0), width=max(2, S // 6), joint="curve")
+        frames.append(img)
+    elif kind == "new":
+        for col, bg in [((255, 255, 0), (220, 0, 0)), ((220, 0, 0), (255, 255, 0))]:
+            img = new()
+            d = ImageDraw.Draw(img)
+            d.polygon(_star_points(S / 2, S / 2, S * 0.5, S * 0.36, n=10), fill=bg)
+            _center_text(d, (0, 0, S, S), "NEW", font(int(S * 0.3), "impact"), col)
+            frames.append(img)
+        dur = 400
+    else:  # dot
+        img = new()
+        ImageDraw.Draw(img).ellipse((S * 0.25, S * 0.25, S * 0.75, S * 0.75), fill=(0, 0, 0))
+        frames.append(img)
+    return [f.resize((size, size), Image.LANCZOS) for f in frames], dur
 
 
 @functools.lru_cache(maxsize=None)

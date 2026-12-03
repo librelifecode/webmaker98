@@ -76,6 +76,11 @@ LINK_STYLES = ["text", "button", "3D button", "neon"]
 COUNTER_MODES = ["live", "fixed number"]
 COUNTER_SERVICE = "https://abacus.jasoncameron.dev"
 COUNTER_NAMESPACE = "webmaker98"
+WINDOW_DEFAULT_TEXT = ("Welcome to my little window on the web! You can drag me around by my title bar, "
+                       "and close me with the X.")
+TABLE_BORDERS = ["3D", "thin", "none"]
+GALLERY_FRAMES = ["3D", "sunken", "solid", "none"]
+COUNTDOWN_SHOWS = ["days", "days + time"]
 BOX_BORDERS = ["outset", "inset", "ridge", "groove", "solid", "dashed", "dotted", "double", "none"]
 
 # --------------------------------------------------------------- schema
@@ -178,6 +183,59 @@ ELEMENTS = {
         schema=[("bg", "color", "Background", "none"), ("border", "choice", "Border", BOX_BORDERS),
                 ("border_width", "int", "Border width", (0, 30)), ("border_color", "color", "Border colour", None),
                 ("text", "multiline", "Text", None)] + TEXT_STYLE),
+    "wordart": dict(
+        label="WordArt", size=(520, 120), hint="Big bendy headline text with fancy colours",
+        props=dict(text="My Awesome Page!", shape="arch", fill="rainbow", wa_font="Chunky", color1="#ff00ff",
+                   color2="#00ffff", outline=2, outline_color="#000000", depth="3D", link=""),
+        schema=[("text", "text", "Text", None), ("shape", "wa_shape", "Shape", None),
+                ("fill", "wa_fill", "Colours", None), ("color1", "color", "Top colour", None),
+                ("color2", "color", "Bottom colour", None), ("wa_font", "choice", "Letters",
+                                                             ["Chunky", "Bold", "Plain", "Typewriter"]),
+                ("outline", "int", "Outline", (0, 8)), ("outline_color", "color", "Outline colour", None),
+                ("depth", "choice", "Depth", ["3D", "shadow", "none"]), ("link", "link", "Links to", None)]),
+    "window": dict(
+        label="Window", size=(360, 220), hint="A Windows 95-style window to put text in",
+        props=dict(title="My Window", text=WINDOW_DEFAULT_TEXT, rich=[], body_bg="#ffffff", title_color="#000080",
+                   buttons=True, draggable=True, font="", size=14, color="#000000", bold=False, italic=False),
+        schema=[("title", "text", "Title", None), ("text", "multiline", "Text", None),
+                ("body_bg", "color", "Inside colour", None), ("title_color", "color", "Title bar", None),
+                ("buttons", "bool", "_ □ X buttons", None), ("draggable", "bool", "Drag & close on web", None)]
+        + TEXT_STYLE),
+    "table": dict(
+        label="Table", size=(440, 150), hint="Rows and columns, like a mini spreadsheet",
+        props=dict(cells=[["#", "Favourite thing", "Why"], ["1", "Dial-up modems", "That sound!"],
+                          ["2", "Floppy disks", "1.44 MB of pure power"], ["3", "GeoCities", "Free web pages!"]],
+                   header=True, border="3D", border_width=3, border_color="#c0c0c0", bg="#ffffff",
+                   header_bg="#000080", header_color="#ffffff", stripe="#e0e8ff", align="left", font="", size=14,
+                   color="#000000", bold=False, italic=False),
+        schema=[("cells", "cells", "Cells", None), ("header", "bool", "Header row", None),
+                ("border", "choice", "Border", TABLE_BORDERS), ("border_width", "int", "Border width", (1, 12)),
+                ("border_color", "color", "Border colour", None), ("bg", "color", "Cell colour", "none"),
+                ("stripe", "color", "Every 2nd row", "none"), ("header_bg", "color", "Header colour", None),
+                ("header_color", "color", "Header text", None), ("align", "choice", "Align", ALIGNS)]
+        + TEXT_STYLE),
+    "list": dict(
+        label="List", size=(320, 130), hint="A list with animated bullets",
+        props=dict(items="My favourite links\nPictures of my cat\nMy MIDI collection\nSign my guestbook!",
+                   bullet="star", spacing=6, font="", size=16, color="", bold=False, italic=False),
+        schema=[("items", "lines", "Items", None), ("bullet", "bullet", "Bullet", None),
+                ("spacing", "int", "Gap between", (0, 60))] + TEXT_STYLE),
+    "countdown": dict(
+        label="Countdown", size=(440, 44), hint="Counts down the days to a date, every day by itself",
+        props=dict(date="", before="Only", after="days until Christmas!", done="Merry Christmas!!!",
+                   show="days", style="text", font="", size=22, color="", bold=True, italic=False,
+                   align="center"),
+        schema=[("date", "date", "Count to", None), ("before", "text", "Words before", None),
+                ("after", "text", "Words after", None), ("done", "text", "On the day", None),
+                ("show", "choice", "Show", COUNTDOWN_SHOWS),
+                ("style", "choice", "Number style", ["text"] + list(art.COUNTER_STYLES)),
+                ("align", "choice", "Align", ALIGNS)] + TEXT_STYLE),
+    "gallery": dict(
+        label="Gallery", size=(440, 180), hint="Thumbnails that open the full picture (double-click to add)",
+        props=dict(pictures=[], columns=3, gap=10, frame="3D", frame_color="#c0c0c0", bg=""),
+        schema=[("pictures", "pictures", "Pictures", None), ("columns", "int", "Columns", (1, 8)),
+                ("gap", "int", "Gap", (0, 40)), ("frame", "choice", "Frame", GALLERY_FRAMES),
+                ("frame_color", "color", "Frame colour", None), ("bg", "color", "Background", "none")]),
     "webring": dict(
         label="Webring", size=(420, 84), hint="Webring navigation widget",
         props=dict(name="Cool Cats", prev="http://", next="http://", home="http://", bg="#000080",
@@ -187,8 +245,9 @@ ELEMENTS = {
                 ("bg", "color", "Background", None), ("color", "color", "Text colour", None)]),
 }
 
-TOOLBOX_ORDER = ["heading", "text", "image", "clipart", "link", "marquee", "blink", "hr", "construction",
-                 "counter", "navbar", "badge", "email", "music", "box", "webring"]
+TOOLBOX_ORDER = ["heading", "wordart", "text", "list", "image", "gallery", "clipart", "link", "marquee", "blink",
+                 "hr", "construction", "counter", "countdown", "navbar", "badge", "email", "music", "box",
+                 "window", "table", "webring"]
 
 GEOMETRY_SCHEMA = [("x", "int", "X", (-2000, 5000)), ("y", "int", "Y", (-2000, 20000)),
                    ("w", "int", "Width", (4, 5000)), ("h", "int", "Height", (4, 20000))]
@@ -285,7 +344,67 @@ def new_element(kind, x=0, y=0):
     el.update(copy.deepcopy(spec["props"]))
     if kind == "clipart":
         el["w"], el["h"] = art.CLIPART[el["art"]][1]
+    if kind == "countdown":
+        el["date"] = next_christmas()
     return renew(el)
+
+
+GALLERY_FRAME_WIDTH = {"3D": 3, "sunken": 3, "solid": 2, "none": 0}
+
+
+def gallery_layout(el):
+    """Thumbnail cells: (cell_w, cell_h, [(x, y)...], total height) in element pixels."""
+    cols = max(1, int(el.get("columns", 3)))
+    gap = max(0, int(el.get("gap", 10)))
+    cw = max(12, (int(el["w"]) - gap * (cols + 1)) // cols)
+    ch = max(9, cw * 3 // 4)
+    n = len(el.get("pictures") or [])
+    pos = [(gap + (i % cols) * (cw + gap), gap + (i // cols) * (ch + gap)) for i in range(n)]
+    rows = max(1, -(-n // cols))
+    return cw, ch, pos, gap + rows * (ch + gap)
+
+
+def table_rows(el):
+    """The table's cells as a tidy rectangle of strings."""
+    cells = el.get("cells") or [[""]]
+    cols = max(1, max(len(r) for r in cells))
+    return [[str(c) for c in r] + [""] * (cols - len(r)) for r in cells]
+
+
+def list_items(el):
+    return [line for line in (el.get("items") or "").split("\n") if line.strip()]
+
+
+def next_christmas(today=None):
+    today = today or datetime.date.today()
+    xmas = datetime.date(today.year, 12, 25)
+    return (xmas if xmas >= today else datetime.date(today.year + 1, 12, 25)).isoformat()
+
+
+def days_until(date_text, today=None):
+    """Whole days from today to the date (YYYY-MM-DD), or None if it isn't a date."""
+    try:
+        target = datetime.date.fromisoformat(date_text.strip())
+    except (AttributeError, ValueError):
+        return None
+    return (target - (today or datetime.date.today())).days
+
+
+def countdown_words(el, n):
+    """('Only', '22', 'days until Christmas!') - or the 'on the day' words when it's over."""
+    if n is None:
+        return "", "?", "(pick a date)"
+    if n <= 0:
+        return "", "", el.get("done", "")
+    after = el.get("after", "")
+    if n == 1 and after.startswith("days"):
+        after = "day" + after[4:]
+    return el.get("before", ""), str(n), after
+
+
+def countdown_after_time(el):
+    """The words after a 'days + time' countdown ('days until X' -> 'until X')."""
+    return re.sub(r"^days?\b\s*", "", el.get("after", ""))
 
 
 def renew(el):

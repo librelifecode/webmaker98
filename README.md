@@ -48,9 +48,18 @@ You need Python 3 with Tkinter and Pillow. On Debian/Ubuntu: `sudo apt install p
 
 ## What's in the box
 
-- **Elements:** Heading (with rainbow, glow, 3D, outline and shadow effects), Text, Picture, Clip Art,
-  Link/Button, Marquee, Blink, Divider, Under Construction banner, Hit Counter, Nav Bar, 88x31 Badge,
-  E-mail Me, Music, Box/Panel and Webring.
+- **Elements:** Heading (with rainbow, glow, 3D, outline and shadow effects), WordArt, Text, List,
+  Picture, Gallery, Clip Art, Link/Button, Marquee, Blink, Divider, Under Construction banner, Hit Counter,
+  Countdown, Nav Bar, 88x31 Badge, E-mail Me, Music, Box/Panel, Window, Table and Webring.
+- **WordArt:** headline text bent into an arch, valley, wave, slant, bulge or zoom, filled with rainbow,
+  gold, fire, ocean, chrome, sunset, toxic, candy or your own colours, with an outline and 3D sides.
+- **Windows:** Windows 95-style windows that visitors can drag around, shrink and close.
+- **Tables and lists:** tables with 3D borders, header rows and striped rows; lists with animated
+  bullets (spinning stars, flames, arrows, beating hearts and more) or numbers.
+- **Countdowns:** "Only 22 days until Christmas!", worked out from each visitor's own clock, in
+  plain text or hit-counter digits, optionally ticking down to the second.
+- **Galleries:** thumbnail grids, made automatically when you export. Clicking one shows the full
+  picture.
 - **Clip art:** 16 animated GIFs drawn by the program itself (spinning globe, flames, NEW! burst,
   bouncing mail and more), plus 12 badges.
 - **Backgrounds:** 18 tiled patterns (starfield, nebula, clouds, hearts, code rain, neon grid,

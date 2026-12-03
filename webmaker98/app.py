@@ -17,9 +17,9 @@ import webbrowser
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
 
-from PIL import Image, ImageSequence, ImageTk
+from PIL import Image, ImageOps, ImageSequence, ImageTk
 
-from . import art, export, imagefx, model, online
+from . import art, export, imagefx, model, online, wordart
 
 APP = "WebMaker 98"
 EXT = ".wm98"
@@ -69,6 +69,18 @@ def ask_open(parent, title, label, patterns, initialdir=None):
         return res
     return filedialog.askopenfilename(parent=parent, title=title, initialdir=initialdir,
                                       filetypes=[(label, " ".join(patterns)), ("All files", "*")]) or None
+
+
+def ask_open_many(parent, title, label, patterns, initialdir=None):
+    args = ["--file-selection", "--multiple", "--separator=\n", f"--title={title}",
+            f"--file-filter={label} | {' '.join(patterns)}", "--file-filter=All files | *"]
+    if initialdir:
+        args.append(f"--filename={initialdir.rstrip('/')}/")
+    ok, res = _zenity(args)
+    if ok:
+        return [p for p in (res or "").split("\n") if p]
+    return list(filedialog.askopenfilenames(parent=parent, title=title, initialdir=initialdir,
+                                            filetypes=[(label, " ".join(patterns)), ("All files", "*")]) or [])
 
 
 def ask_save(parent, title, default_name, ext, initialdir=None):
@@ -905,7 +917,13 @@ class App(tk.Tk):
                       f"Layout in Page Settings (right).")
             return
         hit = self._hit(px, py)
-        if hit and hit["type"] == "image":
+        if hit and hit["type"] == "gallery":
+            if path not in hit.setdefault("pictures", []):
+                hit["pictures"].append(path)
+            self._fit_gallery(hit)
+            el = hit
+            self.hint(f"Added to the gallery ({len(hit['pictures'])} pictures).")
+        elif hit and hit["type"] == "image":
             hit["src"] = path
             el = hit
             self.hint("Picture swapped.")
@@ -963,6 +981,19 @@ class App(tk.Tk):
             detail = os.path.basename(el.get("src", "")) or "(empty)"
         elif el["type"] == "badge":
             detail = " ".join(art.BADGES.get(el["preset"], ("", ""))[:2]).title()
+        elif el["type"] == "wordart":
+            detail = el.get("text", "")
+        elif el["type"] == "window":
+            detail = el.get("title", "")
+        elif el["type"] == "table":
+            detail = " | ".join(model.table_rows(el)[0])
+        elif el["type"] == "list":
+            detail = (model.list_items(el) or [""])[0]
+        elif el["type"] == "countdown":
+            detail = el.get("after", "")
+        elif el["type"] == "gallery":
+            n = len(el.get("pictures") or [])
+            detail = f"{n} picture{'s' if n != 1 else ''}"
         detail = " ".join(detail.split())
         if len(detail) > 26:
             detail = detail[:25] + "…"
@@ -1984,6 +2015,30 @@ class App(tk.Tk):
                 self._draw_rich(el, x0 + bw + 8, y0 + bw + 8, el["w"] - 2 * bw - 16, fargs,
                                 el["color"] or page["text_color"], "left", tags)
 
+        elif t == "wordart":
+            key = ("wordart", el["w"], el["h"]) + tuple(repr(real.get(k)) for k in model.ELEMENTS["wordart"]["props"]
+                                                       if k != "link")
+
+            def make(r=dict(real), w=el["w"], h=el["h"]):
+                return ImageTk.PhotoImage(wordart.render(r, w, h))  # drawn at the zoomed size, so it stays sharp
+            c.create_image(x0, y0, image=self.photo(key, make), anchor="nw", tags=tags)
+            c.create_rectangle(x0, y0, x1, y1, outline="", fill="", tags=tags)
+
+        elif t == "window":
+            self._draw_window(el, real, x0, y0, x1, y1, zz, fargs, tags)
+
+        elif t == "table":
+            self._draw_table(el, real, x0, y0, x1, y1, zz, tags)
+
+        elif t == "list":
+            self._draw_list(el, real, x0, y0, x1, y1, zz, fargs, tags)
+
+        elif t == "countdown":
+            self._draw_countdown(el, real, x0, y0, x1, y1, zz, fargs, tags)
+
+        elif t == "gallery":
+            self._draw_gallery(el, real, x0, y0, x1, y1, zz, tags)
+
         elif t == "webring":
             c.create_rectangle(x0, y0, x1, y1, fill=el["bg"], outline="", tags=tags)
             self._bevel(x0, y0, x1 - 1, y1 - 1, tags, width=2, fill=None)
@@ -1995,6 +2050,199 @@ class App(tk.Tk):
                           fill=el["color"], font=fnt, tags=tags, width=max(1, el["w"] - 12), justify="center")
             c.create_text((x0 + x1) / 2, my + 13 * zz, text="[ << Prev | Ring Home | Next >> ]",
                           fill=el["color"], font=fntb, tags=tags)
+
+    # ---- drawing the newer elements
+    def _gradient_bar(self, x0, y0, x1, y1, c1, c2, tags):
+        a, b = art._hex(c1), art._hex(c2)
+        n = max(8, int((x1 - x0) / 4))
+        for i in range(n):
+            f = i / max(1, n - 1)
+            col = "#%02x%02x%02x" % tuple(int(a[k] + (b[k] - a[k]) * f) for k in range(3))
+            self.canvas.create_rectangle(x0 + (x1 - x0) * i / n, y0, x0 + (x1 - x0) * (i + 1) / n, y1, fill=col,
+                                         outline="", tags=tags)
+
+    def _draw_window(self, el, real, x0, y0, x1, y1, z, fargs, tags):
+        c = self.canvas
+        b2 = max(1, round(2 * z))
+        self._bevel(x0, y0, x1 - 1, y1 - 1, tags, raised=True, width=b2, fill=GRAY, light="#dfdfdf", dark="#000000")
+        tx0, ty0, tx1 = x0 + 4 * z, y0 + 4 * z, x1 - 4 * z
+        ty1 = ty0 + 18 * z
+        tc = el.get("title_color") or NAVY
+        light = self._shade(tc, 1.45)
+        self._gradient_bar(tx0, ty0, tx1, ty1, tc, light, tags)
+        bx = tx1
+        if el.get("buttons"):
+            for glyph in ("X", "\u25a1", "_"):
+                bx0, bx1 = bx - 18 * z, bx - 2 * z
+                self._bevel(bx0, ty0 + 2 * z, bx1, ty1 - 2 * z, tags, width=1, fill=GRAY, dark="#000000")
+                c.create_text((bx0 + bx1) / 2, (ty0 + ty1) / 2, text=glyph, fill="#000000", tags=tags,
+                              font=self.tkfont("Verdana", 10 * z, True))
+                bx = bx0
+        c.create_text(tx0 + 4 * z, (ty0 + ty1) / 2, text=el["title"], anchor="w", fill="#ffffff", tags=tags,
+                      font=self.tkfont("Verdana", 12 * z, True), width=max(1, bx - tx0 - 8 * z))
+        by0, bx0_, bx1_, by1 = ty1 + 2 * z, x0 + 4 * z, x1 - 4 * z, y1 - 4 * z
+        self._bevel(bx0_, by0, bx1_, by1, tags, raised=False, width=b2, fill=el.get("body_bg") or WHITE,
+                    light=WHITE, dark=DARK)
+        if el.get("text"):
+            self._draw_rich(el, bx0_ + 8 * z, by0 + 8 * z, bx1_ - bx0_ - 16 * z, fargs,
+                            el.get("color") or self.page["text_color"], "left", tags)
+
+    def _draw_table(self, el, real, x0, y0, x1, y1, z, tags):
+        c = self.canvas
+        rows = model.table_rows(real)
+        nr, nc = len(rows), len(rows[0])
+        style = el.get("border", "3D")
+        bc = el.get("border_color") or GRAY
+        bw = int(el["border_width"]) if style == "3D" else (1 if style == "thin" else 0)
+        sp = max(1, round(2 * z)) if style == "3D" else 0
+        if style == "3D":
+            self._bevel(x0, y0, x1 - 1, y1 - 1, tags, raised=True, width=bw, fill=None,
+                        light=self._shade(bc, 1.6), dark=self._shade(bc, 0.4))
+        cw = max(2, ((x1 - x0) - 2 * bw - sp * (nc + 1)) / nc)
+        ch = max(2, ((y1 - y0) - 2 * bw - sp * (nr + 1)) / nr)
+        align = el.get("align", "left")
+        anchor = {"left": "w", "right": "e"}.get(align, "center")
+        for i, row in enumerate(rows):
+            head = i == 0 and el.get("header")
+            odd = (i - (1 if el.get("header") else 0)) % 2 == 1
+            fill = (el.get("header_bg") or NAVY) if head else (
+                (el.get("stripe") if odd and el.get("stripe") else el.get("bg")) or "")
+            color = (el.get("header_color") or WHITE) if head else (el.get("color") or self.page["text_color"])
+            fnt = self.tkfont(el.get("font", ""), el.get("size", 14), el.get("bold") or head, el.get("italic"))
+            for j, text in enumerate(row):
+                cx0 = x0 + bw + sp + j * (cw + sp)
+                cy0 = y0 + bw + sp + i * (ch + sp)
+                cx1, cy1 = cx0 + cw, cy0 + ch
+                if fill:
+                    c.create_rectangle(cx0, cy0, cx1, cy1, fill=fill, outline="", tags=tags)
+                if style == "3D":
+                    self._bevel(cx0, cy0, cx1, cy1, tags, raised=False, width=1, fill=None,
+                                light=self._shade(bc, 1.6), dark=self._shade(bc, 0.4))
+                elif style == "thin":
+                    c.create_rectangle(cx0, cy0, cx1, cy1, outline=bc, tags=tags)
+                if text:
+                    tx = {"w": cx0 + 4 * z, "e": cx1 - 4 * z}.get(anchor, (cx0 + cx1) / 2)
+                    c.create_text(tx, (cy0 + cy1) / 2, text=text, anchor=anchor, fill=color, font=fnt, tags=tags,
+                                  width=max(1, cw - 8 * z), justify=align if align != "center" else "center")
+
+    def _draw_list(self, el, real, x0, y0, x1, y1, z, fargs, tags):
+        c = self.canvas
+        kind = el.get("bullet", "star")
+        real_b = max(8, round(int(real.get("size", 16)) * 0.95))
+        bsize = max(4, round(real_b * z))
+        fnt = self.tkfont(*fargs)
+        color = el.get("color") or self.page["text_color"]
+        lh = max(fnt.metrics("linespace"), bsize)
+        gap = int(real.get("spacing", 6)) * z
+        photos, dur, ids = None, 100, []
+        if kind != "number":
+            frames, dur = art.bullet_frames(kind, real_b)
+            photos = self.frames_photos(("bullet", kind, real_b, bsize), frames, bsize, bsize, smooth=True)
+        y = y0
+        for i, text in enumerate(model.list_items(real)):
+            cy = y + lh / 2
+            if photos:
+                ids.append(c.create_image(x0, cy, image=photos[0], anchor="w", tags=tags))
+            else:
+                c.create_text(x0, cy, text=f"{i + 1}.", anchor="w", fill=color, tags=tags,
+                              font=self.tkfont(fargs[0], fargs[1], True, fargs[3]))
+            c.create_text(x0 + bsize + 8 * z, cy, text=text, anchor="w", fill=color, font=fnt, tags=tags,
+                          width=max(1, x1 - x0 - bsize - 8 * z))
+            y += lh + gap
+        if photos:
+            self._anim_frames(el, ids, photos, dur)
+
+    def _countdown_now(self, real):
+        """(before, number, after) as the countdown shows it right now."""
+        n = model.days_until(real.get("date", ""))
+        before, num, after = model.countdown_words(real, n)
+        if n and n > 0 and real.get("show") == "days + time":
+            import datetime as _dt
+            target = _dt.datetime.fromisoformat(real["date"].strip())
+            secs = max(0, int((target - _dt.datetime.now()).total_seconds()))
+            num = f"{secs // 86400}d {secs // 3600 % 24:02d}h {secs // 60 % 60:02d}m {secs % 60:02d}s"
+            after = model.countdown_after_time(real)
+        return before, num, after, n
+
+    def _draw_countdown(self, el, real, x0, y0, x1, y1, z, fargs, tags):
+        c = self.canvas
+        fnt = self.tkfont(*fargs)
+        color = el.get("color") or self.page["text_color"]
+        before, num, after, n = self._countdown_now(real)
+        gap = 8 * z
+        style = real.get("style", "text")
+        digits = style != "text" and n and n > 0 and real.get("show") != "days + time"
+        parts = []  # (kind, value, width)
+        if before:
+            parts.append(("text", before, fnt.measure(before)))
+        if digits:
+            hh = max(12, min(int(real["h"]) - 8, int(real.get("size", 22)) + 8))
+            img = art.counter_image(int(num), len(num), style, hh)
+            w, h = max(1, round(img.width * z)), max(1, round(img.height * z))
+            ph = self.photo(("cdimg", num, style, hh, w), lambda: ImageTk.PhotoImage(img.resize((w, h), Image.NEAREST)))
+            parts.append(("img", ph, w))
+        elif num:
+            parts.append(("num", num, fnt.measure(num)))
+        if after:
+            parts.append(("text", after, fnt.measure(after)))
+        total = sum(p[2] for p in parts) + gap * max(0, len(parts) - 1)
+        align = el.get("align", "center")
+        x = {"left": x0, "right": x1 - total}.get(align, (x0 + x1 - total) / 2)
+        cy = (y0 + y1) / 2
+        num_item = None
+        for kind, val, w in parts:
+            if kind == "img":
+                c.create_image(x, cy, image=val, anchor="w", tags=tags)
+            else:
+                it = c.create_text(x, cy, text=val, anchor="w", fill=color, font=fnt, tags=tags)
+                if kind == "num":
+                    num_item = it
+            x += w + gap
+        if num_item and real.get("show") == "days + time":
+            state = {"s": None}
+
+            def tick(_t, item=num_item, r=dict(real)):
+                sec = int(time.time())
+                if sec != state["s"]:
+                    state["s"] = sec
+                    self.canvas.itemconfigure(item, text=self._countdown_now(r)[1])
+            self._anims[el["id"]] = tick
+
+    def _draw_gallery(self, el, real, x0, y0, x1, y1, z, tags):
+        c = self.canvas
+        pics = real.get("pictures") or []
+        if el.get("bg"):
+            c.create_rectangle(x0, y0, x1, y1, fill=el["bg"], outline="", tags=tags)
+        if not pics:
+            c.create_rectangle(x0, y0, x1, y1, fill="#e0e0e0", outline="#808080", dash=(4, 2), tags=tags)
+            self._center_text(x0, y0, x1, y1, "Double-click to add pictures\n(or drop them here)",
+                              self.tkfont("Arial", 12), "#404040", tags)
+            return
+        cw, ch, pos, _ = model.gallery_layout(real)
+        frame = real.get("frame", "3D")
+        bw = model.GALLERY_FRAME_WIDTH.get(frame, 0)
+        fc = real.get("frame_color") or GRAY
+        for path, (px, py) in zip(pics, pos):
+            cx0, cy0 = x0 + px * z, y0 + py * z
+            cx1, cy1 = cx0 + cw * z, cy0 + ch * z
+            b = max(1, round(bw * z)) if bw else 0
+            if frame in ("3D", "sunken"):
+                self._bevel(cx0, cy0, cx1 - 1, cy1 - 1, tags, raised=frame == "3D", width=b, fill=fc,
+                            light=self._shade(fc, 1.6), dark=self._shade(fc, 0.4))
+            elif frame == "solid":
+                c.create_rectangle(cx0, cy0, cx1 - 1, cy1 - 1, fill=fc, outline="", tags=tags)
+            tw, th = max(1, int(cx1 - cx0 - 2 * b)), max(1, int(cy1 - cy0 - 2 * b))
+            try:
+                mt = os.path.getmtime(path)
+
+                def make(path=path, tw=tw, th=th):
+                    frames, _ = imagefx.load(path)
+                    return ImageTk.PhotoImage(ImageOps.fit(frames[0].convert("RGB"), (tw, th), Image.LANCZOS))
+                c.create_image(cx0 + b, cy0 + b, image=self.photo(("gthumb", path, mt, tw, th), make), anchor="nw",
+                               tags=tags)
+            except Exception:
+                c.create_rectangle(cx0 + b, cy0 + b, cx1 - b, cy1 - b, fill="#e0e0e0", outline="", tags=tags)
+                self._center_text(cx0, cy0, cx1, cy1, "missing", self.tkfont("Arial", 10), "#800000", tags)
 
     def _draw_rich(self, el, x0, y0, width, fargs, color, align, tags):
         """Lay out formatted text (bold/italic/underline/links) word by word."""
@@ -2286,6 +2534,9 @@ class App(tk.Tk):
         self._undo_key = None
         old_h = self.page["height"]
         for g in a.get("group") or [a["el"]]:
+            if a["mode"] == "resize" and g.get("type") == "gallery":
+                self._fit_gallery(g)
+                self.redraw_element(g)
             self._grow_page(g)
         self.mark_dirty()
         if self.page["height"] != old_h:
@@ -2302,6 +2553,8 @@ class App(tk.Tk):
         self._act = None
         if el["type"] == "image":
             self.choose_file(el, "src", "image")
+        elif el["type"] == "gallery":
+            self.add_gallery_pictures(el)
         elif el["type"] == "music":
             self.choose_file(el, "src", "audio")
         elif getattr(self, "_text_widget", None) is not None:
@@ -2896,6 +3149,18 @@ class App(tk.Tk):
             target = self.page
         row = 1
         for key, kind, label, opts in schema:
+            if el and el["type"] == "wordart":
+                if key in ("color1", "color2") and el.get("fill") != "custom":
+                    continue
+                if key == "outline_color" and not el.get("outline"):
+                    continue
+            if el and el["type"] == "countdown" and key == "style" and el.get("show") == "days + time":
+                continue
+            if el and el["type"] == "table":
+                if key == "border_width" and el.get("border") != "3D":
+                    continue
+                if key in ("header_bg", "header_color") and not el.get("header"):
+                    continue
             if el and el["type"] == "image":
                 if key in ("frame_size", "frame_color") and el.get("frame", "none") == "none":
                     continue
@@ -3158,6 +3423,57 @@ class App(tk.Tk):
                     self.redraw()
             var.trace_add("write", on_size)
 
+        elif kind in ("wa_shape", "wa_fill", "bullet"):
+            if kind == "wa_shape":
+                items = [(k, wordart.shape_icon(k), lbl, tip) for k, lbl, tip in wordart.SHAPES]
+            elif kind == "wa_fill":
+                items = [(k, wordart.fill_icon(k, target.get("color1"), target.get("color2")), lbl, lbl)
+                         for k, lbl, *_ in wordart.FILLS]
+            else:
+                items = []
+                for k, lbl in art.BULLETS:
+                    if k == "number":
+                        img = Image.new("RGBA", (24, 24), (0, 0, 0, 0))
+                        from PIL import ImageDraw as _D
+                        _D.Draw(img).text((2, 4), "1.", font=art.font(15, "bold"), fill=(0, 0, 0))
+                    else:
+                        img = art.bullet_frames(k, 24)[0][0]
+                    items.append((k, img, lbl.split()[-1] if k != "number" else "1. 2.", lbl))
+            grid = tk.Frame(cell, bg=GRAY)
+            grid.pack(anchor="w")
+            cols = 3
+            for i, (k, img, lbl, tip) in enumerate(items):
+                ph = ImageTk.PhotoImage(img)
+                self._prop_imgs.append(ph)
+                on = k == val
+                b = tk.Button(grid, image=ph, text=lbl, compound="top", font=("DejaVu Sans", 7),
+                              relief="sunken" if on else "raised", bd=2, bg=NAVY if on else GRAY,
+                              fg=WHITE if on else "#000000", activebackground="#d4d0c8", highlightthickness=0,
+                              padx=1, pady=1, width=50,
+                              command=lambda k=k: self.set_prop(target, key, k, rebuild=True))
+                b.grid(row=i // cols, column=i % cols, padx=1, pady=1)
+                Tooltip(b, tip)
+
+        elif kind == "lines":
+            box = tk.Text(cell, height=6, width=24, bg=WHITE, relief="sunken", bd=2, wrap="none", undo=True,
+                          font=UI_FONT)
+            box.insert("1.0", val or "")
+            box.pack(fill="x")
+            tk.Label(cell, text="One item on each line", bg=GRAY, fg="#606060",
+                     font=("DejaVu Sans", 8)).pack(anchor="w")
+            box.bind("<KeyRelease>", lambda e: self.set_prop(target, key, box.get("1.0", "end-1c")))
+            if self._text_widget is None:
+                self._text_widget = box
+
+        elif kind == "date":
+            self._date_row(cell, target, key, val)
+
+        elif kind == "cells":
+            self._cells_editor(cell, target)
+
+        elif kind == "pictures":
+            self._pictures_editor(cell, target)
+
         elif kind == "picedit":
             self._picedit_row(cell, target)
 
@@ -3223,6 +3539,189 @@ class App(tk.Tk):
                     items.append((k, img, lbl))
                 cols, size = 3, (40, 30)
             self._image_grid(cell, items, val, cols, size, lambda k: self._pick_art(target, key, kind, k))
+
+    # ---- countdown date
+    def _date_row(self, cell, target, key, val):
+        var = tk.StringVar(value=val or "")
+        top = tk.Frame(cell, bg=GRAY)
+        top.pack(anchor="w")
+        tk.Entry(top, textvariable=var, width=11, bg=WHITE, relief="sunken", bd=2).pack(side="left")
+        tk.Label(top, text="year-month-day", bg=GRAY, fg="#606060", font=("DejaVu Sans", 8)).pack(side="left",
+                                                                                                padx=4)
+        info = tk.Label(cell, bg=GRAY, fg="#404040", font=("DejaVu Sans", 8))
+        info.pack(anchor="w")
+        quick = tk.Frame(cell, bg=GRAY)
+        quick.pack(anchor="w", pady=(2, 0))
+
+        def show():
+            n = model.days_until(var.get())
+            info.configure(text="Not a date yet - like 2026-12-25" if n is None else
+                           "That's today!" if n == 0 else f"{abs(n)} day{'s' if abs(n) != 1 else ''} "
+                           f"{'from today' if n > 0 else 'ago'}")
+
+        def on_write(*a):
+            show()
+            if model.days_until(var.get()) is not None:
+                self.set_prop(target, key, var.get().strip())
+        var.trace_add("write", on_write)
+        show()
+        today = __import__("datetime").date.today()
+
+        def next_date(m, d):
+            dt = today.replace(month=m, day=d)
+            return (dt if dt >= today else dt.replace(year=today.year + 1)).isoformat()
+        for label, (m, d), words in [("Christmas", (12, 25), ("days until Christmas!", "Merry Christmas!!!")),
+                                     ("Halloween", (10, 31), ("days until Halloween!", "Happy Halloween!!!")),
+                                     ("New Year", (1, 1), ("days until the New Year!", "Happy New Year!!!"))]:
+            def pick(m=m, d=d, words=words):
+                self.push_undo()
+                target["date"] = next_date(m, d)
+                target["after"], target["done"] = words
+                self.mark_dirty()
+                self.redraw_element(target)
+                self.after_idle(self.show_props)
+            b = bevel_button(quick, label, pick, tip=f"Count down to {label} (sets the words too)")
+            b.configure(padx=3)
+            b.pack(side="left", padx=(0, 2))
+
+    # ---- table cells
+    def _cells_editor(self, cell, el):
+        rows = model.table_rows(el)
+        el["cells"] = rows
+        nc = len(rows[0])
+        grid = tk.Frame(cell, bg=GRAY)
+        grid.pack(anchor="w")
+        width = max(2, min(12, 23 // nc - 1))  # fits the panel with up to 8 columns
+        for i, row in enumerate(rows):
+            for j, text in enumerate(row):
+                var = tk.StringVar(value=text)
+                e = tk.Entry(grid, textvariable=var, width=width, bg="#ffffcc" if i == 0 and el.get("header") else WHITE,
+                             relief="sunken", bd=1, font=("DejaVu Sans", 8, "bold" if i == 0 and el.get("header")
+                                                          else "normal"))
+                e.grid(row=i, column=j, padx=0, pady=0, sticky="ew")
+
+                def on_write(*a, i=i, j=j, var=var):
+                    if self._loading or el["cells"][i][j] == var.get():
+                        return
+                    self.push_undo(("cell", el["id"], i, j))
+                    el["cells"][i][j] = var.get()
+                    self.mark_dirty()
+                    self.redraw_element(el)
+                    if i == 0:
+                        self._update_layer_name(el)
+                var.trace_add("write", on_write)
+                if i == 0 and j == 0 and self._text_widget is None:
+                    self._text_widget = e
+        bar = tk.Frame(cell, bg=GRAY)
+        bar.pack(anchor="w", pady=(3, 0))
+        for txt, cmd, tip in [("+ Row", lambda: self._table_change(el, 1, 0), "Add a row at the bottom"),
+                              ("- Row", lambda: self._table_change(el, -1, 0), "Remove the bottom row"),
+                              ("+ Col", lambda: self._table_change(el, 0, 1), "Add a column on the right"),
+                              ("- Col", lambda: self._table_change(el, 0, -1), "Remove the right-hand column")]:
+            b = bevel_button(bar, txt, cmd, tip=tip)
+            b.configure(padx=3)
+            b.pack(side="left", padx=(0, 2))
+
+    def _table_change(self, el, drows, dcols):
+        rows = model.table_rows(el)
+        nr, nc = len(rows), len(rows[0])
+        if not (1 <= nr + drows <= 40 and 1 <= nc + dcols <= 8):
+            self.bell()
+            return
+        self.push_undo()
+        if drows > 0:
+            rows.append([""] * nc)
+            el["h"] += max(20, el["h"] // max(1, nr))
+        elif drows < 0:
+            rows.pop()
+            el["h"] = max(20, el["h"] - el["h"] // max(1, nr))
+        if dcols > 0:
+            for r in rows:
+                r.append("")
+        elif dcols < 0:
+            for r in rows:
+                r.pop()
+        el["cells"] = rows
+        self._grow_page(el)
+        self.mark_dirty()
+        self.redraw()
+        self.after_idle(self.show_props)
+
+    # ---- gallery pictures
+    def _pictures_editor(self, cell, el):
+        pics = el.setdefault("pictures", [])
+        lb = tk.Listbox(cell, height=min(8, max(3, len(pics))), bg=WHITE, relief="sunken", bd=2,
+                        activestyle="none", selectbackground=NAVY, exportselection=False)
+        for p in pics:
+            lb.insert("end", os.path.basename(p) + ("" if os.path.isfile(p) else "  (missing!)"))
+        lb.pack(fill="x")
+
+        def chosen():
+            sel = lb.curselection()
+            return sel[0] if sel else None
+
+        def move(d):
+            i = chosen()
+            if i is None or not 0 <= i + d < len(pics):
+                return
+            self.push_undo()
+            pics[i], pics[i + d] = pics[i + d], pics[i]
+            self.mark_dirty()
+            self.redraw_element(el)
+            self.after_idle(lambda: (self.show_props(), self._select_gallery_row(i + d)))
+
+        def remove():
+            i = chosen()
+            if i is None:
+                return
+            self.push_undo()
+            del pics[i]
+            self._fit_gallery(el)
+            self.mark_dirty()
+            self.redraw()
+            self.after_idle(self.show_props)
+        bar = tk.Frame(cell, bg=GRAY)
+        bar.pack(anchor="w", pady=(3, 0))
+        for txt, cmd, tip in [("Add...", lambda: self.add_gallery_pictures(el), "Add pictures from your computer"),
+                              ("Remove", remove, "Take the selected picture out"),
+                              ("\u25b2", lambda: move(-1), "Move earlier"), ("\u25bc", lambda: move(1), "Move later")]:
+            b = bevel_button(bar, txt, cmd, tip=tip)
+            b.configure(padx=3)
+            b.pack(side="left", padx=(0, 2))
+        tk.Label(cell, text="Clicking a thumbnail on your web page\nshows the full picture.", bg=GRAY,
+                 fg="#606060", font=("DejaVu Sans", 8), justify="left").pack(anchor="w")
+        self._gallery_list = lb
+
+    def _select_gallery_row(self, i):
+        lb = getattr(self, "_gallery_list", None)
+        try:
+            lb.selection_set(i)
+            lb.see(i)
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _fit_gallery(self, el):
+        """Make the gallery exactly as tall as its rows of thumbnails."""
+        if el.get("pictures"):
+            el["h"] = model.gallery_layout(el)[3]
+            self._grow_page(el)
+
+    def add_gallery_pictures(self, el, paths=None):
+        if paths is None:
+            paths = ask_open_many(self, "Add pictures to the gallery", "Pictures",
+                                  ["*.png", "*.gif", "*.jpg", "*.jpeg", "*.bmp", "*.webp", "*.PNG", "*.GIF",
+                                   "*.JPG", "*.JPEG"], self.recent_dir)
+        if not paths:
+            return
+        self.recent_dir = os.path.dirname(paths[0])
+        self._save_settings()
+        self.push_undo()
+        el.setdefault("pictures", []).extend(p for p in paths if p not in el["pictures"])
+        self._fit_gallery(el)
+        self.mark_dirty()
+        self.redraw()
+        self.after_idle(self.show_props)
+        self.hint(f"Gallery: {len(el['pictures'])} pictures.")
 
     # ---- picture editing
     def _pick_fx(self, el, key, value):
@@ -3635,6 +4134,10 @@ class App(tk.Tk):
                 self._refresh_pages()
             self.redraw()
         else:
+            if target.get("type") == "gallery" and key in ("columns", "gap", "w"):
+                self._fit_gallery(target)
+                self.redraw()
+                return
             if key in ("x", "y", "w", "h"):
                 old_h = self.page["height"]
                 self._grow_page(target)
@@ -3642,7 +4145,7 @@ class App(tk.Tk):
                     self.redraw()
                     return
             self.redraw_element(target)
-            if key in ("text", "label", "name", "art", "preset", "src"):
+            if key in ("text", "label", "name", "art", "preset", "src", "title", "items", "after"):
                 self._update_layer_name(target)
         if rebuild:
             self.after_idle(self.show_props)
@@ -3850,6 +4353,17 @@ CHANGING THINGS
   * In a Text or Box, highlight some words and press B, I, U or Link (or Ctrl+B / I / U / K).
   * Right-click an item for more: front/back, copy to another page, etc.
   * Click on empty page space to see the Page Settings: title, theme, colours, mouse effects.
+
+MORE ELEMENTS
+  * WordArt: big text bent into an arch, wave, slant and more, in rainbow, gold, fire, chrome...
+  * Window: a Windows 95 window for text. On your web page people can drag it by its title bar,
+    shrink it with _, bring it back with the square, and close it with X.
+  * Table: type into the little grid on the right. + Row / + Col add more.
+  * List: one item per line, with spinning stars, flames, arrows and other animated bullets.
+  * Countdown: "Only 22 days until Christmas!" - it counts down by itself on your web page,
+    using each visitor's own clock. Try the Christmas / Halloween / New Year buttons.
+  * Gallery: double-click it (or drop pictures on it) to add pictures. On your web page,
+    clicking a thumbnail shows the full picture.
 
 SELECTING SEVERAL THINGS
   * Shift+click items (on the page or in Layers) to select more than one, or drag a box
