@@ -921,6 +921,13 @@ def tool_icon(kind):
         d.rectangle((2, 6, 29, 26), fill=(255, 255, 255), outline=(0, 0, 0))
         d.rectangle((2, 6, 29, 11), fill=(220, 0, 0))
         _center_text(d, (2, 11, 30, 26), "25", font(12, "bold"), (0, 0, 0))
+    elif kind == "bloglist":
+        d.rectangle((3, 2, 26, 29), fill=(255, 255, 240), outline=(0, 0, 0))
+        d.polygon([(19, 2), (26, 9), (19, 9)], fill=(200, 200, 200), outline=(0, 0, 0))
+        for i, (c, ln) in enumerate([((0, 0, 220), 14), ((90, 90, 90), 18), ((0, 0, 220), 12), ((90, 90, 90), 17)]):
+            d.line((6, 12 + i * 4 + (i // 2) * 2, 6 + ln, 12 + i * 4 + (i // 2) * 2), fill=c, width=2)
+        d.line((24, 30, 31, 19), fill=(200, 120, 0), width=3)
+        d.line((23, 31, 24, 29), fill=(0, 0, 0), width=1)
     elif kind == "gallery":
         for i in range(4):
             x, y = 2 + (i % 2) * 15, 3 + (i // 2) * 14

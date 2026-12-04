@@ -37,6 +37,10 @@ body { margin: 0; padding: 0; }
 a.wm-text:hover { color: #ff0000 !important; }
 .wm-nav { display: flex; width: 100%; height: 100%; gap: 4px; }
 .wm-nav > * { flex: 1; }
+.wm-blog-post { display: flex; align-items: flex-start; gap: 8px; }
+.wm-blog-post img { flex: none; }
+.wm-blog-date { font-weight: normal; font-style: normal; opacity: 0.85; }
+.wm-blog-ex { font-weight: normal; font-style: normal; margin-top: 2px; }
 .wm-win { width: 100%; height: 100%; box-sizing: border-box; background: #c0c0c0; padding: 2px;
   border: 2px solid; border-color: #dfdfdf #000 #000 #dfdfdf; box-shadow: inset 1px 1px #fff, inset -1px -1px #808080;
   display: flex; flex-direction: column; }
@@ -494,6 +498,33 @@ class Exporter:
                          f'<span>{text_html(text)}</span></li>')
         return f'<ul class="wm-list" style="{self.font_css(page, el)}">{"".join(items)}</ul>'
 
+    def el_bloglist(self, page, el):
+        entries = model.blog_entries(self.p, el)
+        if not entries:
+            return "<!-- blog posts: no posts yet -->"
+        size = int(el.get("size", 18))
+        kind = el.get("bullet", "arrow")
+        bsize = max(8, round(size * 0.95))
+        src = None
+        if kind != "number":
+            frames, dur = art.bullet_frames(kind, bsize)
+            src = self.asset(("bullet", kind, bsize), frames, dur)
+        color = el.get("color") or page["text_color"]
+        out = []
+        for i, (post, title, date, excerpt) in enumerate(entries):
+            href = esc(self.files[post["id"]])
+            mark = (f'<img src="{src}" width="{bsize}" height="{bsize}" alt="*" style="margin-top:{max(0, (size - bsize) // 2 + 2)}px">'
+                    if src else f'<b style="min-width:{bsize}px">{i + 1}.</b>')
+            line = f'<a href="{href}">{esc(title)}</a>'
+            if date:
+                line += f' <span class="wm-blog-date" style="font-size:{round(size * 0.8)}px;color:{color}">- {esc(date)}</span>'
+            if excerpt:
+                line += (f'<div class="wm-blog-ex" style="font-size:{round(size * 0.85)}px;color:{color}">'
+                         f'{text_html(excerpt)} <a href="{href}">Read more</a></div>')
+            out.append(f'<div class="wm-blog-post" style="margin-bottom:{int(el.get("spacing", 12))}px">'
+                       f'{mark}<div>{line}</div></div>')
+        return f'<div class="wm-blog" style="{self.font_css(page, el, page["link_color"])}">{"".join(out)}</div>'
+
     def el_countdown(self, page, el):
         n = model.days_until(el.get("date", ""))
         before, num, after = model.countdown_words(el, n)
@@ -589,6 +620,8 @@ class Exporter:
             if not fn or el.get("hidden"):
                 continue
             style = f"left:{el['x']}px;top:{el['y']}px;width:{el['w']}px;height:{el['h']}px;"
+            if el["type"] == "bloglist":
+                style += "overflow:visible;"  # the list can be a little taller in some browsers
             body.append(f'<div class="wm-el" style="{style}">{fn(page, el)}</div>')
         effect = EFFECT_JS.get(page.get("effect"), "")
         for k in sorted(self.page_js):

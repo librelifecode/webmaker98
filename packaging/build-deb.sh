@@ -108,7 +108,7 @@ Section: web
 Priority: optional
 Architecture: all
 Depends: python3 (>= 3.9), python3-tk, python3-pil, python3-pil.imagetk
-Recommends: zenity, xdg-utils
+Recommends: zenity, xdg-utils, hunspell, hunspell-en-us | hunspell-dictionary
 Installed-Size: $SIZE
 Maintainer: Libre Life <me@librelife.org>
 Homepage: https://github.com/librelifecode/webmaker98

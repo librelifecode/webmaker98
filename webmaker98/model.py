@@ -79,6 +79,10 @@ COUNTER_NAMESPACE = "webmaker98"
 WINDOW_DEFAULT_TEXT = ("Welcome to my little window on the web! You can drag me around by my title bar, "
                        "and close me with the X.")
 TABLE_BORDERS = ["3D", "thin", "none"]
+DATE_STYLES = ["December 3, 2026", "3 December 2026", "Dec 3, 2026", "2026-12-03", "12/03/2026", "03/12/2026"]
+POST_COUNTS = ["all", "newest 3", "newest 5", "newest 10"]
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+          "November", "December"]
 GALLERY_FRAMES = ["3D", "sunken", "solid", "none"]
 COUNTDOWN_SHOWS = ["days", "days + time"]
 BOX_BORDERS = ["outset", "inset", "ridge", "groove", "solid", "dashed", "dotted", "double", "none"]
@@ -236,6 +240,15 @@ ELEMENTS = {
         schema=[("pictures", "pictures", "Pictures", None), ("columns", "int", "Columns", (1, 8)),
                 ("gap", "int", "Gap", (0, 40)), ("frame", "choice", "Frame", GALLERY_FRAMES),
                 ("frame_color", "color", "Frame colour", None), ("bg", "color", "Background", "none")]),
+    "bloglist": dict(
+        label="Blog Posts", size=(440, 200), hint="Lists your blog posts, newest first. It updates by itself "
+                                                   "whenever you add a post",
+        props=dict(blog="", count="all", show_date=True, date_style=DATE_STYLES[0], excerpt=True,
+                   bullet="arrow", spacing=12, font="", size=18, color="", bold=True, italic=False),
+        schema=[("blog", "blogpick", "Blog", None), ("count", "choice", "Show", POST_COUNTS),
+                ("show_date", "bool", "Show dates", None), ("date_style", "choice", "Date style", DATE_STYLES),
+                ("excerpt", "bool", "First words", None), ("bullet", "bullet", "Bullet", None),
+                ("spacing", "int", "Gap between", (0, 60))] + TEXT_STYLE),
     "webring": dict(
         label="Webring", size=(420, 84), hint="Webring navigation widget",
         props=dict(name="Cool Cats", prev="http://", next="http://", home="http://", bg="#000080",
@@ -247,7 +260,7 @@ ELEMENTS = {
 
 TOOLBOX_ORDER = ["heading", "wordart", "text", "list", "image", "gallery", "clipart", "link", "marquee", "blink",
                  "hr", "construction", "counter", "countdown", "navbar", "badge", "email", "music", "box",
-                 "window", "table", "webring"]
+                 "window", "table", "bloglist", "webring"]
 
 GEOMETRY_SCHEMA = [("x", "int", "X", (-2000, 5000)), ("y", "int", "Y", (-2000, 20000)),
                    ("w", "int", "Width", (4, 5000)), ("h", "int", "Height", (4, 20000))]
@@ -315,6 +328,15 @@ PAGE_SCHEMA = [
     ("side_edge", "choice", "Sidebar edge", SIDE_EDGES),
     ("frames", "frames", "Site frames", None),
 ]
+
+# Extra settings at the top of a blog post's Page Settings
+POST_SCHEMA = [
+    ("title", "text", "Post title", None),
+    ("date", "postdate", "Post date", None),
+    ("blog", "blogpick", "In blog", None),
+] + [row for row in PAGE_SCHEMA if row[0] != "title"]
+BLOG_SCHEMA = [("title", "text", "Blog title", None), ("posts", "blogposts", "Posts", None)] + [
+    row for row in PAGE_SCHEMA if row[0] != "title"]
 
 # Settings that only make sense for the Menu page of a framed site
 MENU_PAGE_SCHEMA = [
@@ -476,7 +498,10 @@ def ensure_defaults(proj):
     """Fill in any missing keys after loading an older or hand-edited project."""
     proj.setdefault("frames", "off")
     proj.setdefault("frame_border", True)
+    blog_ids = {p["id"] for p in proj.get("pages", []) if p.get("role") == "blog"}
     for page in proj.get("pages", []):
+        if page.get("blog") and page["blog"] not in blog_ids:
+            page.pop("blog")  # its blog is gone: it's an ordinary page now
         base = new_page(page.get("title", "Page"), page.get("theme", "Outer Space")
                         if page.get("theme") in THEMES else "Outer Space")
         for k, v in base.items():
@@ -529,8 +554,73 @@ def frames_on(proj):
 
 
 def content_pages(proj):
-    """Pages that Nav Bars list (everything except the Menu frame)."""
-    return [p for p in proj["pages"] if p.get("role") != "menu"]
+    """Pages that Nav Bars list (everything except the Menu frame and blog posts)."""
+    return [p for p in proj["pages"] if p.get("role") != "menu" and not p.get("blog")]
+
+
+# ---- blogs: a page with role "blog", and posts (pages with "blog" = the blog's id and a "date")
+def blogs(proj):
+    return [p for p in proj["pages"] if p.get("role") == "blog"]
+
+
+def find_page(proj, pid):
+    return next((p for p in proj["pages"] if p["id"] == pid), None)
+
+
+def blog_of(proj, page):
+    """The blog a page belongs to (itself if it is one), or None."""
+    if page.get("role") == "blog":
+        return page
+    return find_page(proj, page.get("blog")) if page.get("blog") else None
+
+
+def post_date(page):
+    try:
+        return datetime.date.fromisoformat(str(page.get("date", "")).strip())
+    except ValueError:
+        return None
+
+
+def posts(proj, blog):
+    """A blog's posts, newest first (posts on the same day: the one lower in the page list first)."""
+    mine = [(i, p) for i, p in enumerate(proj["pages"]) if p.get("blog") == blog["id"]]
+    mine.sort(key=lambda ip: (post_date(ip[1]) or datetime.date.min, ip[0]), reverse=True)
+    return [p for _, p in mine]
+
+
+def format_date(d, style=None):
+    if d is None:
+        return "(no date)"
+    style = style or DATE_STYLES[0]
+    i = DATE_STYLES.index(style) if style in DATE_STYLES else 0
+    m = MONTHS[d.month - 1]
+    return [f"{m} {d.day}, {d.year}", f"{d.day} {m} {d.year}", f"{m[:3]} {d.day}, {d.year}", d.isoformat(),
+            f"{d.month:02d}/{d.day:02d}/{d.year}", f"{d.day:02d}/{d.month:02d}/{d.year}"][i]
+
+
+def post_excerpt(page, words=24):
+    """The first few words of a post's writing."""
+    for el in page["elements"]:
+        if el.get("type") in ("text", "box", "window") and not el.get("post_role") and el.get("text", "").strip():
+            ws = el["text"].split()
+            return " ".join(ws[:words]) + (" ..." if len(ws) > words else "")
+    return ""
+
+
+def blog_entries(proj, el):
+    """What a Blog Posts element lists: [(post page, title, date text, excerpt)]."""
+    blog = find_page(proj, el.get("blog")) if el.get("blog") else None
+    if blog is None or blog.get("role") != "blog":
+        all_blogs = blogs(proj)
+        blog = all_blogs[0] if all_blogs else None
+    if blog is None:
+        return None
+    ps = posts(proj, blog)
+    n = {"newest 3": 3, "newest 5": 5, "newest 10": 10}.get(el.get("count"))
+    if n:
+        ps = ps[:n]
+    return [(p, p["title"], format_date(post_date(p), el.get("date_style")) if el.get("show_date", True) else "",
+             post_excerpt(p) if el.get("excerpt", True) else "") for p in ps]
 
 
 def page_filenames(proj):
@@ -538,7 +628,7 @@ def page_filenames(proj):
     menu is menu.html."""
     framed = frames_on(proj)
     names, used = {}, {"index.html"} | ({"menu.html", "home.html"} if framed else set())
-    first = next((p["id"] for p in proj["pages"] if p.get("role") != "menu"), None)
+    first = next((p["id"] for p in content_pages(proj)), None)
     for page in proj["pages"]:
         if page.get("role") == "menu":
             name = "menu.html" if framed else None
@@ -548,6 +638,9 @@ def page_filenames(proj):
             name = None
         if not name:
             base = slug(page["title"])
+            blog = find_page(proj, page["blog"]) if page.get("blog") else None
+            if blog:
+                base = slug(blog["title"]) + "-" + base
             if base == "index":
                 base = "index-page"
             name, n = base + ".html", 2

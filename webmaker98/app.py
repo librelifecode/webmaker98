@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 import queue
+import weakref
 import threading
 import tkinter as tk
 import webbrowser
@@ -19,7 +20,7 @@ from tkinter import font as tkfont
 
 from PIL import Image, ImageOps, ImageSequence, ImageTk
 
-from . import art, export, imagefx, model, online, wordart
+from . import art, export, imagefx, model, online, spell, wordart
 
 APP = "WebMaker 98"
 EXT = ".wm98"
@@ -191,6 +192,296 @@ def bevel_button(parent, text, command, image=None, width=None, tip=None):
     if tip:
         Tooltip(b, tip)
     return b
+
+
+class SpellCheck:
+    """Underlines misspelt words in a Text box in red; right-click one for suggestions."""
+
+    def __init__(self, app, text, on_change=None):
+        self.app, self.t, self.on_change = app, text, on_change
+        self.job = None
+        try:
+            text.tag_configure("misspelt", underline=True, underlinefg="#ff0000")
+        except tk.TclError:  # older Tk: no underline colour
+            text.tag_configure("misspelt", underline=True, foreground="#d00000")
+        text.bind("<KeyRelease>", self.schedule, add="+")
+        text.bind("<FocusOut>", lambda e: self.schedule(delay=10), add="+")
+        text.bind("<<Paste>>", lambda e: self.schedule(delay=50), add="+")
+        text.bind("<Button-3>", self.menu, add="+")
+        app._spell_boxes.add(self)
+        self.schedule(delay=30)
+
+    def schedule(self, _e=None, delay=400):
+        try:
+            if self.job:
+                self.t.after_cancel(self.job)
+            self.job = self.t.after(delay, self.check)
+        except tk.TclError:
+            pass
+
+    def check(self):
+        self.job = None
+        try:
+            if not self.t.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self.t.tag_remove("misspelt", "1.0", "end")
+        sp = self.app.speller()
+        if not sp:
+            return
+        text = self.t.get("1.0", "end-1c")
+        found = list(spell.words_in(text))
+        bad = sp.misspelled([w for w, _, _ in found])
+        if not bad:
+            return
+        typing = self.t.focus_get() is self.t
+        cur = len(self.t.get("1.0", "insert"))
+        for w, a, b in found:
+            if w in bad and not (typing and b == cur):  # leave the word being typed alone
+                self.t.tag_add("misspelt", f"1.0+{a}c", f"1.0+{b}c")
+
+    def menu(self, e):
+        t = self.t
+        idx = t.index(f"@{e.x},{e.y}")
+        kw = dict(tearoff=0, bg=GRAY, activebackground=NAVY, activeforeground=WHITE)
+        m = tk.Menu(t, **kw)
+        sp = self.app.speller()
+        rng = t.tag_prevrange("misspelt", idx + "+1c") if sp else None
+        if rng and t.compare(rng[0], "<=", idx) and t.compare(idx, "<", rng[1]):
+            a, b = rng
+            word = t.get(a, b)
+            sugg = sp.suggest(word)
+            for sg in sugg:
+                m.add_command(label=sg, font=UI_BOLD, command=lambda sg=sg: self.replace(a, b, sg))
+            if not sugg:
+                m.add_command(label="(no suggestions)", state="disabled")
+            m.add_separator()
+            m.add_command(label=f'Add "{word}" to Dictionary', command=lambda: self._learn(sp.add, word))
+            m.add_command(label="Ignore This Word", command=lambda: self._learn(sp.ignore, word))
+            m.add_separator()
+        else:
+            t.mark_set("insert", idx)
+        m.add_command(label="Cut", command=lambda: t.event_generate("<<Cut>>"))
+        m.add_command(label="Copy", command=lambda: t.event_generate("<<Copy>>"))
+        m.add_command(label="Paste", command=lambda: t.event_generate("<<Paste>>"))
+        m.add_separator()
+        m.add_checkbutton(label="Check Spelling", variable=self.app.spell_on, command=self.app.toggle_spell)
+        m.tk_popup(e.x_root, e.y_root)
+        return "break"
+
+    def replace(self, a, b, word):
+        t = self.t
+        tags = tuple(tg for tg in t.tag_names(a) if tg not in ("misspelt", "sel"))
+        t.edit_separator()
+        t.delete(a, b)
+        t.insert(a, word, tags)
+        t.edit_separator()
+        if self.on_change:
+            self.on_change()
+        self.schedule(delay=10)
+
+    def _learn(self, fn, word):
+        fn(word)
+        self.app.recheck_spelling()
+
+
+class RichBox:
+    """A text box with B / I / U / Link buttons that edits an element's formatted text."""
+
+    def __init__(self, app, parent, target, big=False):
+        self.app, self.target, self.big = app, target, big
+        self.on_edit = None
+        self.bar = bar = tk.Frame(parent, bg=GRAY)
+        bar.pack(fill="x", pady=(0, 2))
+        base = ("DejaVu Sans", 12 if big else 10)
+        t = self.t = tk.Text(parent, height=20 if big else 7, width=70 if big else 24, wrap="word", bg=WHITE,
+                             relief="sunken", bd=2, undo=True, font=base, exportselection=False,
+                             padx=8 if big else 1, pady=6 if big else 1, spacing2=2 if big else 0)
+        t.tag_configure("u", underline=True)
+        t.tag_configure("f_b", font=base + ("bold",))
+        t.tag_configure("f_i", font=base + ("italic",))
+        t.tag_configure("f_bi", font=base + ("bold", "italic"))
+        t.tag_configure("sel", background=NAVY, foreground=WHITE)
+        t.tag_raise("sel")
+        if big:
+            sb = tk.Scrollbar(parent, orient="vertical", command=t.yview)
+            t.configure(yscrollcommand=sb.set)
+            sb.pack(side="right", fill="y")
+            t.pack(fill="both", expand=True)
+        else:
+            t.pack(fill="x")
+        self.load()
+
+        for txt, fnt, cmd, tip in [("B", ("DejaVu Serif", 10, "bold"), lambda: self.toggle("b"), "Bold (Ctrl+B)"),
+                                   ("I", ("DejaVu Serif", 10, "italic"), lambda: self.toggle("i"),
+                                    "Italic (Ctrl+I)"),
+                                   ("U", ("DejaVu Serif", 10, "underline"), lambda: self.toggle("u"),
+                                    "Underline (Ctrl+U)"),
+                                   ("Link...", UI_FONT, self.link, "Make the highlighted words a link (Ctrl+K)"),
+                                   ("Plain", UI_FONT, self.plain, "Remove formatting from the highlighted words")]:
+            b = bevel_button(bar, txt, cmd, tip=tip)
+            b.configure(font=fnt, padx=4 if len(txt) == 1 else 6)
+            b.pack(side="left", padx=1)
+        if big:
+            tk.Frame(bar, width=2, bd=1, relief="sunken", height=20).pack(side="left", padx=6)
+            for txt, cmd, tip in [("Undo", lambda: self._undo("edit_undo"), "Undo typing (Ctrl+Z)"),
+                                  ("Redo", lambda: self._undo("edit_redo"), "Redo typing (Ctrl+Y)")]:
+                bevel_button(bar, txt, cmd, tip=tip).pack(side="left", padx=1)
+            t.bind("<Control-z>", lambda e: self._undo("edit_undo"))
+            t.bind("<Control-y>", lambda e: self._undo("edit_redo"))
+            t.bind("<Control-Z>", lambda e: self._undo("edit_redo"))
+        t.bind("<Control-b>", lambda e: self.toggle("b"))
+        t.bind("<Control-i>", lambda e: self.toggle("i"))
+        t.bind("<Control-u>", lambda e: self.toggle("u"))
+        t.bind("<Control-k>", lambda e: self.link())
+        t.bind("<KeyRelease>", lambda e: self.changed() if e.keysym not in (
+            "Shift_L", "Shift_R", "Control_L", "Control_R", "Left", "Right", "Up", "Down", "Home", "End",
+            "Prior", "Next") else None)
+        t.bind("<<Paste>>", lambda e: app.after_idle(self.changed))
+        t.bind("<<Cut>>", lambda e: app.after_idle(self.changed))
+        self.spell = SpellCheck(app, t, on_change=self.changed)
+        app._rich_boxes.add(self)
+
+    def alive(self):
+        try:
+            return bool(self.t.winfo_exists())
+        except tk.TclError:
+            return False
+
+    def _undo(self, how):
+        try:
+            getattr(self.t, how)()
+        except tk.TclError:
+            pass
+        self.changed()
+        return "break"
+
+    def _link_tag(self, target_url):
+        name = "L:" + target_url.replace(" ", "%20")
+        self.t.tag_configure(name, foreground="#0000ee", underline=True)
+        return name
+
+    def load(self):
+        """(Re)fill the box from the element, keeping the cursor and scroll position."""
+        t = self.t
+        ins, top = t.index("insert"), t.yview()[0]
+        t.delete("1.0", "end")
+        for text, st in model.rich_runs(self.target):
+            tags = [k for k in ("b", "i", "u") if st.get(k)]
+            if st.get("link"):
+                tags.append(self._link_tag(st["link"]))
+            t.insert("end", text, tuple(tags))
+        t.edit_reset()
+        t.mark_set("insert", ins)
+        t.yview_moveto(top)
+        self.refresh()
+        if getattr(self, "spell", None):
+            self.spell.schedule(delay=30)
+        if self.on_edit:
+            self.on_edit()
+
+    def runs(self):
+        active, out = [], []
+        for kind, value, _idx in self.t.dump("1.0", "end-1c", tag=True, text=True):
+            if kind == "tagon":
+                active.append(value)
+            elif kind == "tagoff" and value in active:
+                active.remove(value)
+            elif kind == "text":
+                st = {k: 1 for k in ("b", "i", "u") if k in active}
+                for tg in active:
+                    if tg.startswith("L:"):
+                        st["link"] = tg[2:]
+                if out and out[-1][1] == st:
+                    out[-1][0] += value
+                else:
+                    out.append([value, st])
+        return out
+
+    def refresh(self):
+        t = self.t
+        for tg in ("f_b", "f_i", "f_bi"):
+            t.tag_remove(tg, "1.0", "end")
+        pos = 0
+        for text, st in self.runs():
+            n = len(text)
+            if st.get("b") or st.get("i"):
+                tg = "f_" + ("b" if st.get("b") else "") + ("i" if st.get("i") else "")
+                t.tag_add(tg, f"1.0+{pos}c", f"1.0+{pos + n}c")
+            pos += n
+
+    def changed(self):
+        self.refresh()
+        self.commit()
+        if self.on_edit:
+            self.on_edit()
+
+    def commit(self):
+        app, target = self.app, self.target
+        if app._loading:
+            return
+        plain = self.t.get("1.0", "end-1c")
+        r = self.runs()
+        rich = r if any(st for _, st in r) else []
+        if target.get("text") == plain and (target.get("rich") or []) == rich:
+            return
+        app.push_undo((id(target), "rich"))
+        target["text"] = plain
+        target["rich"] = rich
+        app.mark_dirty()
+        app.redraw_element(target)
+        app._update_layer_name(target)
+        app.rich_changed(target, self)
+
+    def selection(self):
+        r = self.t.tag_ranges("sel")
+        if not r:
+            self.app.hint("First highlight some words in the text box, then press B, I, U or Link.")
+            return None
+        return self.t.index(r[0]), self.t.index(r[1])
+
+    def toggle(self, tag):
+        sel = self.selection()
+        if not sel:
+            return "break"
+        s, e = sel
+        t = self.t
+        n = len(t.get(s, e))
+        has = all(tag in t.tag_names(f"{s}+{i}c") for i in range(n))
+        (t.tag_remove if has else t.tag_add)(tag, s, e)
+        self.changed()
+        return "break"
+
+    def link(self):
+        sel = self.selection()
+        if not sel:
+            return "break"
+        s, e = sel
+        t = self.t
+        current = ""
+        for tg in t.tag_names(s):
+            if tg.startswith("L:"):
+                current = tg[2:]
+        res = self.app._ask_link(current, parent=t.winfo_toplevel())
+        if res is None:
+            return "break"
+        for tg in t.tag_names():
+            if tg.startswith("L:"):
+                t.tag_remove(tg, s, e)
+        if res:
+            t.tag_add(self._link_tag(res), s, e)
+        self.changed()
+        return "break"
+
+    def plain(self):
+        sel = self.selection()
+        if not sel:
+            return
+        for tg in self.t.tag_names():
+            if tg in ("b", "i", "u") or tg.startswith("L:"):
+                self.t.tag_remove(tg, *sel)
+        self.changed()
 
 
 class CropDialog(tk.Toplevel):
@@ -416,6 +707,11 @@ class App(tk.Tk):
         self._loading = False
         self._t0 = time.time()
         self.recent_dir = os.path.expanduser("~")
+        self.spell_on = tk.BooleanVar(value=True)
+        self._speller = None
+        self._spell_boxes = weakref.WeakSet()
+        self._rich_boxes = weakref.WeakSet()
+        self._popouts = {}       # element id -> (pop-out window, RichBox)
         self._load_settings()
         self._families = set(tkfont.families(self))
         self._gallery = None
@@ -484,6 +780,7 @@ class App(tk.Tk):
                 s = json.load(fh)
             self.recent_dir = s.get("recent_dir", self.recent_dir)
             self.snap.set(s.get("snap", True))
+            self.spell_on.set(s.get("spell", True))
             self.library = [d for d in s.get("library", []) if isinstance(d, dict) and d.get("path")]
         except (OSError, ValueError):
             pass
@@ -492,10 +789,31 @@ class App(tk.Tk):
         try:
             os.makedirs(CONFIG_DIR, exist_ok=True)
             with open(os.path.join(CONFIG_DIR, "settings.json"), "w") as fh:
-                json.dump(dict(recent_dir=self.recent_dir, snap=self.snap.get(), library=self.library), fh,
-                          indent=1)
+                json.dump(dict(recent_dir=self.recent_dir, snap=self.snap.get(), library=self.library,
+                               spell=self.spell_on.get()), fh, indent=1)
         except OSError:
             pass
+
+    # ------------------------------------------------------------ spelling
+    def speller(self):
+        """The spell checker, or None when it's switched off or the computer has none."""
+        if not self.spell_on.get():
+            return None
+        if self._speller is None:
+            self._speller = spell.Speller(CONFIG_DIR)
+        return self._speller if self._speller.available else None
+
+    def toggle_spell(self):
+        self._save_settings()
+        if self.spell_on.get() and not self.speller():
+            messagebox.showinfo(APP, "WebMaker 98 couldn't find a spell checker on this computer.\n\n"
+                                     "To get one, install hunspell and a dictionary, for example:\n"
+                                     "    sudo apt install hunspell hunspell-en-us", parent=self)
+        self.recheck_spelling()
+
+    def recheck_spelling(self):
+        for box in list(self._spell_boxes):
+            box.schedule(delay=1)
 
     def _build_menu(self):
         mb = tk.Menu(self, bg=GRAY, relief="flat", activebackground=NAVY, activeforeground=WHITE)
@@ -534,10 +852,14 @@ class App(tk.Tk):
         m.add_separator()
         m.add_checkbutton(label="Snap to Grid", variable=self.snap, command=self._save_settings)
         m.add_checkbutton(label="Show Grid", variable=self.show_grid, command=self.redraw)
+        m.add_separator()
+        m.add_checkbutton(label="Check Spelling as You Type", variable=self.spell_on, command=self.toggle_spell)
         mb.add_cascade(label="Edit", menu=m, underline=0)
 
         m = tk.Menu(mb, **kw)
         m.add_command(label="Add Page", command=self.add_page)
+        m.add_command(label="Add Blog...", command=self.add_blog)
+        m.add_command(label="Add Blog Post", command=self.add_post)
         m.add_command(label="Duplicate Page", command=self.duplicate_page)
         m.add_command(label="Rename Page", command=self.rename_page)
         m.add_command(label="Delete Page", command=self.delete_page)
@@ -646,14 +968,14 @@ class App(tk.Tk):
         pages = tk.Frame(left, bg=GRAY)
         pages.pack(fill="x", side="bottom")
         title_bar(pages, "Pages").pack(fill="x", pady=(4, 0))
-        self.page_list = tk.Listbox(pages, height=6, bg=WHITE, relief="sunken", bd=2, activestyle="none",
+        self.page_list = tk.Listbox(pages, height=8, bg=WHITE, relief="sunken", bd=2, activestyle="none",
                                     exportselection=False, highlightthickness=0)
         self.page_list.pack(fill="x", padx=2, pady=2)
         self.page_list.bind("<<ListboxSelect>>", self._on_page_pick)
         self.page_list.bind("<Double-Button-1>", lambda e: self.rename_page())
         row = tk.Frame(pages, bg=GRAY)
         row.pack(fill="x", padx=2, pady=(0, 3))
-        for txt, cmd, tip in [("+ Add", self.add_page, "Add a new page"),
+        for txt, cmd, tip in [("+ Add", self._add_menu, "Add a page, a blog, or a blog post"),
                               ("Rename", self.rename_page, "Rename this page"),
                               ("Delete", self.delete_page, "Delete this page"),
                               ("▲", lambda: self.move_page(-1), "Move up"),
@@ -864,6 +1186,9 @@ class App(tk.Tk):
             return
         if kind == "element":
             el = model.new_element(name)
+            if name == "bloglist":
+                blog = model.blog_of(self.project, self.page) or (model.blogs(self.project) or [None])[0]
+                el["blog"] = blog["id"] if blog else ""
         elif kind == "clipart":
             el = model.new_element("clipart")
             el["art"] = name
@@ -994,6 +1319,9 @@ class App(tk.Tk):
         elif el["type"] == "gallery":
             n = len(el.get("pictures") or [])
             detail = f"{n} picture{'s' if n != 1 else ''}"
+        elif el["type"] == "bloglist":
+            blog = model.find_page(self.project, el.get("blog")) or (model.blogs(self.project) or [None])[0]
+            detail = blog["title"] if blog else ""
         detail = " ".join(detail.split())
         if len(detail) > 26:
             detail = detail[:25] + "…"
@@ -1460,6 +1788,7 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------ drawing
     def refresh_all(self):
+        self._rebind_popouts()
         self._refresh_pages()
         self.redraw()
         self.show_props()
@@ -1468,7 +1797,12 @@ class App(tk.Tk):
         self.page_list.delete(0, "end")
         files = model.page_filenames(self.project)
         for p in self.project["pages"]:
-            tag = " [Menu frame]" if p.get("role") == "menu" else ""
+            if p.get("blog"):
+                d = model.post_date(p)
+                when = f"{model.MONTHS[d.month - 1][:3]} {d.day}" if d else "no date"
+                self.page_list.insert("end", f"    \u21b3 {p['title']}   ({when})")
+                continue
+            tag = {"menu": " [Menu frame]", "blog": " [Blog]"}.get(p.get("role"), "")
             self.page_list.insert("end", f" {p['title']}{tag}   ({files[p['id']]})")
         self.page_list.selection_clear(0, "end")
         self.page_list.selection_set(self.page_idx)
@@ -1673,6 +2007,8 @@ class App(tk.Tk):
     def redraw_element(self, el):
         c = self.canvas
         tag = "e" + el["id"]
+        if not any(e is el for e in self.page["elements"]):
+            return  # e.g. edited in a pop-out window while another page is showing
         c.delete(tag)
         self._anims.pop(el["id"], None)
         self.draw_element(el)
@@ -2039,6 +2375,9 @@ class App(tk.Tk):
         elif t == "gallery":
             self._draw_gallery(el, real, x0, y0, x1, y1, zz, tags)
 
+        elif t == "bloglist":
+            self._draw_bloglist(el, real, x0, y0, x1, y1, zz, fargs, tags)
+
         elif t == "webring":
             c.create_rectangle(x0, y0, x1, y1, fill=el["bg"], outline="", tags=tags)
             self._bevel(x0, y0, x1 - 1, y1 - 1, tags, width=2, fill=None)
@@ -2152,6 +2491,76 @@ class App(tk.Tk):
         if photos:
             self._anim_frames(el, ids, photos, dur)
 
+    def _draw_bloglist(self, el, real, x0, y0, x1, y1, z, fargs, tags):
+        c = self.canvas
+        page = self.page
+        entries = model.blog_entries(self.project, real)
+        color = el.get("color") or page["text_color"]
+        fam, px, bold, italic = fargs
+        if not entries:
+            c.create_rectangle(x0, y0, x1, y1, outline=DARK, dash=(4, 3), tags=tags)
+            msg = ("Blog Posts\n(no blog yet - make one with Pages > + Add > New Blog)" if entries is None
+                   else "Blog Posts\n(no posts yet - add one with Pages > + Add > New Blog Post)")
+            self._center_text(x0, y0, x1, y1, msg, self.tkfont(fam, max(6, round(12 * z)), False, True), color,
+                              tags)
+            return
+        kind = el.get("bullet", "arrow")
+        real_b = max(8, round(int(real.get("size", 18)) * 0.95))
+        bsize = max(4, round(real_b * z))
+        photos, dur, ids = None, 100, []
+        if kind != "number":
+            frames, dur = art.bullet_frames(kind, real_b)
+            photos = self.frames_photos(("bullet", kind, real_b, bsize), frames, bsize, bsize, smooth=True)
+        tfont = self.tkfont(fam, px, bold, italic, True)
+        dfont = self.tkfont(fam, max(4, round(px * 0.8)))
+        xfont = self.tkfont(fam, max(4, round(px * 0.85)))
+        link = page["link_color"]
+        tx = x0 + bsize + 8 * z
+        width = max(10, x1 - tx)
+        gap = int(real.get("spacing", 12)) * z
+        y = y0
+        for i, (_post, title, date, excerpt) in enumerate(entries):
+            lh = tfont.metrics("linespace")
+            if photos:
+                ids.append(c.create_image(x0, y + lh / 2, image=photos[0], anchor="w", tags=tags))
+            else:
+                c.create_text(x0, y, text=f"{i + 1}.", anchor="nw", fill=color, tags=tags,
+                              font=self.tkfont(fam, px, True, italic))
+            lines = self._wrap_lines(title, tfont, width) or [""]
+            for line in lines:
+                c.create_text(tx, y, text=line, anchor="nw", fill=link, font=tfont, tags=tags)
+                y += lh
+            if date:
+                dtext = f"- {date}"
+                lw = tfont.measure(lines[-1]) + dfont.measure(" ")
+                if lw + dfont.measure(dtext) <= width:
+                    c.create_text(tx + lw, y - lh / 2, text=dtext, anchor="w", fill=color, font=dfont, tags=tags)
+                else:
+                    c.create_text(tx, y, text=dtext, anchor="nw", fill=color, font=dfont, tags=tags)
+                    y += dfont.metrics("linespace")
+            if excerpt:
+                y += 2 * z
+                xl = xfont.metrics("linespace")
+                xlines = self._wrap_lines(excerpt, xfont, width) or [""]
+                for line in xlines:
+                    c.create_text(tx, y, text=line, anchor="nw", fill=color, font=xfont, tags=tags)
+                    y += xl
+                more, lw = "Read more", xfont.measure(xlines[-1] + " ")
+                ufont = self.tkfont(fam, max(4, round(px * 0.85)), False, False, True)
+                if lw + ufont.measure(more) <= width:
+                    c.create_text(tx + lw, y - xl, text=more, anchor="nw", fill=link, font=ufont, tags=tags)
+                else:
+                    c.create_text(tx, y, text=more, anchor="nw", fill=link, font=ufont, tags=tags)
+                    y += xl
+            y += gap
+        if photos:
+            self._anim_frames(el, ids, photos, dur)
+        need = int((y - gap - y0) / z) + 4
+        if need > real["h"]:  # more posts than room: grow, so nothing gets cut off on the web page
+            real["h"] = need
+            self.mark_dirty()
+            self.after_idle(lambda: (self._grow_page(real), self.redraw()))
+
     def _countdown_now(self, real):
         """(before, number, after) as the countdown shows it right now."""
         n = model.days_until(real.get("date", ""))
@@ -2244,8 +2653,9 @@ class App(tk.Tk):
                 c.create_rectangle(cx0 + b, cy0 + b, cx1 - b, cy1 - b, fill="#e0e0e0", outline="", tags=tags)
                 self._center_text(cx0, cy0, cx1, cy1, "missing", self.tkfont("Arial", 10), "#800000", tags)
 
-    def _draw_rich(self, el, x0, y0, width, fargs, color, align, tags):
-        """Lay out formatted text (bold/italic/underline/links) word by word."""
+    def _draw_rich(self, el, x0, y0, width, fargs, color, align, tags, measure=False):
+        """Lay out formatted text (bold/italic/underline/links) word by word.
+        With measure=True nothing is drawn; it just returns how tall the text is."""
         c = self.canvas
         fam, px, bold, italic = fargs
         width = max(8, width)
@@ -2279,11 +2689,15 @@ class App(tk.Tk):
             total = sum(t[3] for t in line)
             x = {"left": x0, "right": x0 + width - total}.get(align, x0 + (width - total) / 2)
             for tok, st, f, w in line:
+                if measure:
+                    break
                 if tok != " " or st.get("u") or st.get("link"):
                     c.create_text(x, y, text=tok, font=f, anchor="nw", tags=tags,
                                   fill=self.page["link_color"] if st.get("link") else color)
                 x += w
-            y += max([t[2].metrics("linespace") for t in line] or [base_lh])
+            lh = max([t[2].metrics("linespace") for t in line] or [base_lh])
+            y += max(lh, px * 1.3) if measure else lh  # web pages space lines at 1.3 x the size
+        return y - y0
 
     @staticmethod
     def _shade(color, k):
@@ -2921,28 +3335,145 @@ class App(tk.Tk):
         if not name:
             return
         self.push_undo()
-        cur = self.page
-        page = model.new_page(name.strip() or "Page")
-        for k in ("theme", "bg_pattern", "bg_image", "bg_mode", "bg_fixed", "bg_color", "text_color", "link_color",
-                  "vlink_color", "heading_color", "font", "effect", "width", "layout", "side_size", "top_size",
-                  "side_color", "side_pattern", "side_edge"):
-            page[k] = cur[k]
-        if cur.get("role") == "menu":  # a new ordinary page shouldn't be menu-sized
-            home = model.content_pages(self.project)[0]
-            page["width"] = home["width"]
-            page["elements"] = []
-        # bring along any nav bars so the new page is linked up straight away
-        for el in cur["elements"]:
-            if el["type"] == "navbar":
-                n = copy.deepcopy(el)
-                model.renew(n)
-                page["elements"].append(n)
+        page = self._new_page_like(self.page, name.strip() or "Page")
         self.project["pages"].append(page)
         self.page_idx = len(self.project["pages"]) - 1
         self.selected = None
         self.mark_dirty()
         self.refresh_all()
         self.hint(f"Added page '{name}'. Nav Bars link to every page automatically.")
+
+    def _add_menu(self):
+        kw = dict(tearoff=0, bg=GRAY, activebackground=NAVY, activeforeground=WHITE)
+        m = tk.Menu(self, **kw)
+        m.add_command(label="New Page", command=self.add_page)
+        m.add_separator()
+        m.add_command(label="New Blog...", command=self.add_blog)
+        blog = model.blog_of(self.project, self.page) or (model.blogs(self.project) or [None])[0]
+        m.add_command(label=f"New Blog Post in '{blog['title']}'" if blog else "New Blog Post",
+                      command=self.add_post, state="normal" if blog else "disabled")
+        w = self.page_list
+        m.tk_popup(w.winfo_rootx(), w.winfo_rooty() + w.winfo_height())
+
+    def _new_page_like(self, cur, title):
+        """A new page with the same look as `cur`, and copies of its Nav Bars."""
+        page = model.new_page(title)
+        for k in ("theme", "bg_pattern", "bg_image", "bg_mode", "bg_fixed", "bg_color", "text_color", "link_color",
+                  "vlink_color", "heading_color", "font", "effect", "width", "layout", "side_size", "top_size",
+                  "side_color", "side_pattern", "side_edge"):
+            page[k] = cur[k]
+        if cur.get("role") == "menu":  # a new ordinary page shouldn't be menu-sized
+            page["width"] = model.content_pages(self.project)[0]["width"]
+            return page
+        for el in cur["elements"]:
+            if el["type"] == "navbar":
+                n = copy.deepcopy(el)
+                model.renew(n)
+                page["elements"].append(n)
+        return page
+
+    @staticmethod
+    def _free_area(page):
+        """(x0, y0, x1) of the main writing column: beside any sidebar, below any banner and nav bars."""
+        W = int(page["width"])
+        x0, y0, x1 = 24, 24, W - 24
+        for name, bx0, by0, bx1, by1 in model.layout_boxes(page):
+            if name == "top":
+                y0 = max(y0, by1 + 20)
+            elif bx0 == 0:
+                x0 = max(x0, bx1 + 20)
+            else:
+                x1 = min(x1, bx0 - 20)
+        for el in page["elements"]:
+            if el["x"] < x1 and el["x"] + el["w"] > x0 and el["y"] + el["h"] + 16 > y0:
+                y0 = el["y"] + el["h"] + 16
+        return x0, y0, x1
+
+    def add_blog(self):
+        name = simpledialog.askstring(APP, "Name of your blog:", parent=self, initialvalue="My Blog")
+        if not name or not name.strip():
+            return
+        name = name.strip()
+        self.push_undo()
+        blog = self._new_page_like(self.page, name)
+        blog["role"] = "blog"
+        x0, y0, x1 = self._free_area(blog)
+        h = model.new_element("heading", x0, y0)
+        h.update(w=x1 - x0, text=name, post_role="title")
+        blog["elements"].append(h)
+        lst = model.new_element("bloglist", x0, y0 + h["h"] + 20)
+        lst.update(w=x1 - x0, blog=blog["id"])
+        blog["elements"].append(lst)
+        blog["height"] = max(int(blog["height"]), lst["y"] + 400)
+        self.project["pages"].append(blog)
+        self._make_post(blog, "My first post!", "Welcome to my brand new blog! This is where I'll write about "
+                        "what I'm up to. To write a new post, press + Add under Pages and pick New Blog Post. "
+                        "Posts are listed on the blog page by themselves, newest first.")
+        self.page_idx = self.project["pages"].index(blog)
+        self.selected = None
+        self.mark_dirty()
+        self.refresh_all()
+        self.hint(f"Made the blog '{name}' with a first post. Nav Bars link to the blog; "
+                  "the blog page lists its posts by itself.")
+
+    def add_post(self):
+        blog = model.blog_of(self.project, self.page) or (model.blogs(self.project) or [None])[0]
+        if blog is None:
+            if messagebox.askyesno(APP, "You don't have a blog yet. Make one now?", parent=self):
+                self.add_blog()
+            return
+        title = simpledialog.askstring(APP, f"Title of your new post in '{blog['title']}':", parent=self,
+                                       initialvalue="")
+        if not title or not title.strip():
+            return
+        self.push_undo()
+        post = self._make_post(blog, title.strip(), "Write your post here! Tip: press \"Write in a big window\" "
+                                                     "on the right to have lots of room.")
+        self.page_idx = self.project["pages"].index(post)
+        body = next(el for el in post["elements"] if el["type"] == "text" and not el.get("post_role"))
+        self.selected = body["id"]
+        self.mark_dirty()
+        self.refresh_all()
+        self.hint(f"Added the post '{title.strip()}'. It's listed on '{blog['title']}' by itself.")
+
+    def _make_post(self, blog, title, text):
+        """Make a post page in the blog, dated today, and put it after the blog's other posts."""
+        post = self._new_page_like(blog, title)
+        today = __import__("datetime").date.today()
+        post["blog"], post["date"] = blog["id"], today.isoformat()
+        x0, y0, x1 = self._free_area(post)
+        w = x1 - x0
+        add = post["elements"].append
+        h = model.new_element("heading", x0, y0)
+        h.update(w=w, h=52, size=30, align="left", text=title, post_role="title")
+        add(h)
+        d = model.new_element("text", x0, y0 + 56)
+        d.update(w=w, h=26, size=13, italic=True, text="Posted on " + model.format_date(today), post_role="date")
+        add(d)
+        body = model.new_element("text", x0, y0 + 96)
+        body.update(w=w, h=260, text=text)
+        add(body)
+        back = model.new_element("link", x0, y0 + 372)
+        back.update(w=240, h=30, style="text", bold=False, text=f"<< Back to {blog['title']}",
+                    target="page:" + blog["id"], post_role="back")
+        add(back)
+        post["height"] = max(600, y0 + 440)
+        pages = self.project["pages"]
+        last = max([pages.index(p) for p in pages if p.get("blog") == blog["id"]] + [pages.index(blog)])
+        pages.insert(last + 1, post)
+        return post
+
+    def _post_date_changed(self, page, old):
+        """Keep the 'Posted on ...' line in step with the post's date."""
+        new = model.post_date(page)
+        if not new:
+            return
+        for el in page["elements"]:
+            if el.get("post_role") == "date" and el.get("text") == "Posted on " + model.format_date(old):
+                el["text"] = "Posted on " + model.format_date(new)
+                el["rich"] = []
+        self._refresh_pages()
+        self.redraw()
 
     def duplicate_page(self):
         self.push_undo()
@@ -2962,19 +3493,48 @@ class App(tk.Tk):
         name = simpledialog.askstring(APP, "New page name:", parent=self, initialvalue=self.page["title"])
         if name and name.strip():
             self.push_undo()
-            self.page["title"] = name.strip()
+            self._retitle(self.page, name.strip())
             self.mark_dirty()
             self.refresh_all()
 
+    def _retitle(self, page, title):
+        """Rename a page; a blog or post's own title heading follows along."""
+        old = page["title"]
+        page["title"] = title
+        for el in page["elements"]:
+            if el.get("post_role") == "title" and el.get("text") == old:
+                el["text"] = title
+        for p in self.project["pages"]:  # "<< Back to My Blog" links
+            for el in p["elements"]:
+                if el.get("post_role") == "back" and el.get("target") == "page:" + page["id"] \
+                        and el.get("text") == f"<< Back to {old}":
+                    el["text"] = f"<< Back to {title}"
+
     def delete_page(self):
-        if len(model.content_pages(self.project)) == 1 and self.page.get("role") != "menu":
+        if len(model.content_pages(self.project)) == 1 and self.page in model.content_pages(self.project):
             messagebox.showinfo(APP, "A web site needs at least one page!", parent=self)
             return
-        if not messagebox.askyesno(APP, f"Delete the page '{self.page['title']}'?", parent=self):
+        page = self.page
+        kids = model.posts(self.project, page) if page.get("role") == "blog" else []
+        if kids:
+            n = len(kids)
+            ans = messagebox.askyesnocancel(
+                APP, f"Delete the blog '{page['title']}'?\n\nIt has {n} post{'s' if n != 1 else ''}. "
+                     f"Delete {'them' if n != 1 else 'it'} too?\n\nYes: delete the posts as well\n"
+                     f"No: keep the posts as ordinary pages", parent=self)
+            if ans is None:
+                return
+        elif not messagebox.askyesno(APP, f"Delete the page '{page['title']}'?", parent=self):
             return
         self.push_undo()
-        if self.page.get("role") == "menu":
+        if page.get("role") == "menu":
             self.project["frames"] = "off"
+        for k in kids:
+            if ans:
+                self.project["pages"].remove(k)
+            else:
+                k.pop("blog", None)
+        self.page_idx = self.project["pages"].index(page)
         del self.project["pages"][self.page_idx]
         self.page_idx = max(0, self.page_idx - 1)
         self.selected = None
@@ -3107,8 +3667,18 @@ class App(tk.Tk):
                                                 "Edit it in the Pages list." if created else ""))
 
     def theme_all_pages(self):
-        self.push_undo()
         cur = self.page
+        others = len(self.project["pages"]) - 1
+        if not others:
+            self.hint("There's only one page, so it already has this look.")
+            return
+        theme = cur.get("theme") or "(custom)"
+        if not messagebox.askyesno(
+                APP, f"Are you sure?\n\nThis gives {'the other page' if others == 1 else f'all {others} other pages'} "
+                     f"this page's theme ({theme}): its background, colours, font and mouse effect.\n\n"
+                     "(You can undo it with Ctrl+Z.)", parent=self):
+            return
+        self.push_undo()
         for p in self.project["pages"]:
             for k in ("theme", "bg_pattern", "bg_image", "bg_mode", "bg_fixed", "bg_color", "text_color",
                       "link_color", "vlink_color", "heading_color", "font", "effect"):
@@ -3145,7 +3715,13 @@ class App(tk.Tk):
             tk.Label(inner, text="Click an item on the page to change it.\nThese settings are for the whole page.",
                      bg=GRAY, fg="#404040", justify="left").grid(row=0, column=0, columnspan=2, sticky="w",
                                                                    padx=4, pady=(4, 2))
-            schema = model.MENU_PAGE_SCHEMA if self.page.get("role") == "menu" else model.PAGE_SCHEMA
+            schema = model.PAGE_SCHEMA
+            if self.page.get("role") == "menu":
+                schema = model.MENU_PAGE_SCHEMA
+            elif self.page.get("role") == "blog":
+                schema = model.BLOG_SCHEMA
+            elif self.page.get("blog"):
+                schema = model.POST_SCHEMA
             target = self.page
         row = 1
         for key, kind, label, opts in schema:
@@ -3462,11 +4038,24 @@ class App(tk.Tk):
             tk.Label(cell, text="One item on each line", bg=GRAY, fg="#606060",
                      font=("DejaVu Sans", 8)).pack(anchor="w")
             box.bind("<KeyRelease>", lambda e: self.set_prop(target, key, box.get("1.0", "end-1c")))
+            SpellCheck(self, box, on_change=lambda: self.set_prop(target, key, box.get("1.0", "end-1c")))
             if self._text_widget is None:
                 self._text_widget = box
 
         elif kind == "date":
             self._date_row(cell, target, key, val)
+
+        elif kind == "postdate":
+            self._post_date_row(cell, target, key, val)
+
+        elif kind == "blogpick":
+            self._blog_pick_row(cell, target, key, val)
+
+        elif kind == "blogposts":
+            ps = model.posts(self.project, target)
+            tk.Label(cell, text=f"{len(ps)} post{'s' if len(ps) != 1 else ''}", bg=GRAY).pack(side="left")
+            bevel_button(cell, "+ New Post", self.add_post, tip="Write a new post for this blog").pack(
+                side="left", padx=6)
 
         elif kind == "cells":
             self._cells_editor(cell, target)
@@ -3583,6 +4172,55 @@ class App(tk.Tk):
             b = bevel_button(quick, label, pick, tip=f"Count down to {label} (sets the words too)")
             b.configure(padx=3)
             b.pack(side="left", padx=(0, 2))
+
+    def _post_date_row(self, cell, target, key, val):
+        var = tk.StringVar(value=val or "")
+        top = tk.Frame(cell, bg=GRAY)
+        top.pack(anchor="w")
+        tk.Entry(top, textvariable=var, width=11, bg=WHITE, relief="sunken", bd=2).pack(side="left")
+        info = tk.Label(cell, bg=GRAY, fg="#404040", font=("DejaVu Sans", 8))
+        info.pack(anchor="w")
+
+        def show():
+            d = model.post_date({"date": var.get()})
+            info.configure(text=model.format_date(d) if d else "Not a date - like 2026-12-25 (year-month-day)")
+
+        def on_write(*a):
+            show()
+            d = model.post_date({"date": var.get()})
+            if d and d.isoformat() != target.get(key):
+                old = model.post_date(target)
+                self.set_prop(target, key, d.isoformat())
+                self._post_date_changed(target, old)
+        var.trace_add("write", on_write)
+        show()
+
+        def today():
+            var.set(__import__("datetime").date.today().isoformat())
+        b = bevel_button(top, "Today", today, tip="Date the post today")
+        b.configure(padx=3)
+        b.pack(side="left", padx=4)
+
+    def _blog_pick_row(self, cell, target, key, val):
+        bl = model.blogs(self.project)
+        if not bl:
+            tk.Label(cell, text="You don't have a blog yet.", bg=GRAY, fg="#404040").pack(anchor="w")
+            bevel_button(cell, "Make a Blog...", self.add_blog).pack(anchor="w", pady=(2, 0))
+            return
+        titles = [b["title"] for b in bl]
+        cur = model.find_page(self.project, val) if val else None
+        if cur not in bl:
+            cur = bl[0]
+        var = tk.StringVar(value=cur["title"])
+        cb = ttk.Combobox(cell, textvariable=var, values=titles, state="readonly")
+        cb.pack(fill="x")
+
+        def pick(_e=None):
+            b = bl[titles.index(var.get())]
+            self.set_prop(target, key, b["id"])
+            if target is self.page:
+                self._refresh_pages()
+        cb.bind("<<ComboboxSelected>>", pick)
 
     # ---- table cells
     def _cells_editor(self, cell, el):
@@ -3926,152 +4564,127 @@ class App(tk.Tk):
 
     # ---- formatted-text editor (B / I / U / Link)
     def _rich_editor(self, cell, target):
-        bar = tk.Frame(cell, bg=GRAY)
-        bar.pack(fill="x", pady=(0, 2))
-        base = ("DejaVu Sans", 10)
-        t = tk.Text(cell, height=7, width=24, wrap="word", bg=WHITE, relief="sunken", bd=2, undo=True,
-                    font=base, exportselection=False)
-        t.tag_configure("u", underline=True)
-        t.tag_configure("f_b", font=base + ("bold",))
-        t.tag_configure("f_i", font=base + ("italic",))
-        t.tag_configure("f_bi", font=base + ("bold", "italic"))
-        t.tag_configure("sel", background=NAVY, foreground=WHITE)
-        t.tag_raise("sel")
-
-        def link_tag(target_url):
-            name = "L:" + target_url.replace(" ", "%20")
-            t.tag_configure(name, foreground="#0000ee", underline=True)
-            return name
-
-        for text, st in model.rich_runs(target):
-            tags = [k for k in ("b", "i", "u") if st.get(k)]
-            if st.get("link"):
-                tags.append(link_tag(st["link"]))
-            t.insert("end", text, tuple(tags))
-        t.edit_reset()
-        t.pack(fill="x")
-
-        def runs():
-            active, out = [], []
-            for kind, value, _idx in t.dump("1.0", "end-1c", tag=True, text=True):
-                if kind == "tagon":
-                    active.append(value)
-                elif kind == "tagoff" and value in active:
-                    active.remove(value)
-                elif kind == "text":
-                    st = {k: 1 for k in ("b", "i", "u") if k in active}
-                    for tg in active:
-                        if tg.startswith("L:"):
-                            st["link"] = tg[2:]
-                    if out and out[-1][1] == st:
-                        out[-1][0] += value
-                    else:
-                        out.append([value, st])
-            return out
-
-        def refresh():
-            for tg in ("f_b", "f_i", "f_bi"):
-                t.tag_remove(tg, "1.0", "end")
-            pos = 0
-            for text, st in runs():
-                n = len(text)
-                if st.get("b") or st.get("i"):
-                    tg = "f_" + ("b" if st.get("b") else "") + ("i" if st.get("i") else "")
-                    t.tag_add(tg, f"1.0+{pos}c", f"1.0+{pos + n}c")
-                pos += n
-
-        def commit():
-            if self._loading:
-                return
-            plain = t.get("1.0", "end-1c")
-            r = runs()
-            rich = r if any(st for _, st in r) else []
-            if target.get("text") == plain and (target.get("rich") or []) == rich:
-                return
-            self.push_undo((id(target), "rich"))
-            target["text"] = plain
-            target["rich"] = rich
-            self.mark_dirty()
-            self.redraw_element(target)
-
-        def selection():
-            r = t.tag_ranges("sel")
-            if not r:
-                self.hint("First highlight some words in the text box, then press B, I, U or Link.")
-                return None
-            return t.index(r[0]), t.index(r[1])
-
-        def toggle(tag):
-            sel = selection()
-            if not sel:
-                return "break"
-            s, e = sel
-            n = len(t.get(s, e))
-            has = all(tag in t.tag_names(f"{s}+{i}c") for i in range(n))
-            (t.tag_remove if has else t.tag_add)(tag, s, e)
-            refresh()
-            commit()
-            return "break"
-
-        def link():
-            sel = selection()
-            if not sel:
-                return "break"
-            s, e = sel
-            current = ""
-            for tg in t.tag_names(s):
-                if tg.startswith("L:"):
-                    current = tg[2:]
-            res = self._ask_link(current)
-            if res is None:
-                return "break"
-            for tg in t.tag_names():
-                if tg.startswith("L:"):
-                    t.tag_remove(tg, s, e)
-            if res:
-                t.tag_add(link_tag(res), s, e)
-            refresh()
-            commit()
-            return "break"
-
-        def plain():
-            sel = selection()
-            if not sel:
-                return
-            for tg in t.tag_names():
-                if tg in ("b", "i", "u") or tg.startswith("L:"):
-                    t.tag_remove(tg, *sel)
-            refresh()
-            commit()
-
-        for txt, fnt, cmd, tip in [("B", ("DejaVu Serif", 10, "bold"), lambda: toggle("b"), "Bold (Ctrl+B)"),
-                                   ("I", ("DejaVu Serif", 10, "italic"), lambda: toggle("i"), "Italic (Ctrl+I)"),
-                                   ("U", ("DejaVu Serif", 10, "underline"), lambda: toggle("u"),
-                                    "Underline (Ctrl+U)"),
-                                   ("Link...", UI_FONT, link, "Make the highlighted words a link (Ctrl+K)"),
-                                   ("Plain", UI_FONT, plain, "Remove formatting from the highlighted words")]:
-            b = bevel_button(bar, txt, cmd, tip=tip)
-            b.configure(font=fnt, padx=4 if len(txt) == 1 else 6)
-            b.pack(side="left", padx=1)
-        t.bind("<Control-b>", lambda e: toggle("b"))
-        t.bind("<Control-i>", lambda e: toggle("i"))
-        t.bind("<Control-u>", lambda e: toggle("u"))
-        t.bind("<Control-k>", lambda e: link())
-        t.bind("<KeyRelease>", lambda e: (refresh(), commit()) if e.keysym not in (
-            "Shift_L", "Shift_R", "Control_L", "Control_R", "Left", "Right", "Up", "Down") else None)
-        t.bind("<<Paste>>", lambda e: self.after_idle(lambda: (refresh(), commit())))
-        t.bind("<<Cut>>", lambda e: self.after_idle(lambda: (refresh(), commit())))
-        refresh()
+        box = RichBox(self, cell, target)
+        bevel_button(cell, "Write in a big window \u2197", lambda: self.pop_out_text(target),
+                     tip="Opens a big window for writing - handy for long text").pack(anchor="w", pady=(3, 0))
         tk.Label(cell, text="Highlight words, then press B / I / U / Link", bg=GRAY, fg="#404040",
                  font=("DejaVu Sans", 8), wraplength=190, justify="left").pack(anchor="w")
-        self._text_widget = t
+        self._text_widget = box.t
 
-    def _ask_link(self, current=""):
+    def rich_changed(self, target, source):
+        """A RichBox changed `target`: show it in every other box editing the same thing."""
+        for box in list(self._rich_boxes):
+            if box is not source and box.target is target and box.alive():
+                box.load()
+        if source.big and target.get("type") in ("text", "box", "window"):
+            self._fit_text_box(target, grow_only=True)
+
+    def pop_out_text(self, target):
+        old = self._popouts.get(target["id"])
+        if old and old[0].winfo_exists():
+            old[0].deiconify()
+            old[0].lift()
+            old[1].t.focus_set()
+            return
+        win = tk.Toplevel(self, bg=GRAY)
+        win.title(f"Write - {self._layer_name(target)} - {APP}")
+        win.geometry("780x580")
+        win.minsize(420, 260)
+        try:
+            win.iconphoto(False, self._keep_icon)
+        except (tk.TclError, AttributeError):
+            pass
+        status = tk.Frame(win, bg=GRAY, bd=1, relief="sunken")
+        status.pack(side="bottom", fill="x")
+        count = tk.Label(status, bg=GRAY, anchor="w")
+        count.pack(side="left", padx=6)
+        tk.Label(status, text="Goes straight onto your page.  Right-click a red word for spelling ideas.",
+                 bg=GRAY, fg="#404040").pack(side="left", padx=10)
+        body = tk.Frame(win, bg=GRAY)
+        body.pack(fill="both", expand=True, padx=6, pady=6)
+        box = RichBox(self, body, target, big=True)
+        self._popouts[target["id"]] = (win, box)
+
+        def words():
+            n = len(re.findall(r"\S+", box.t.get("1.0", "end-1c")))
+            count.configure(text=f"{n} word{'s' if n != 1 else ''}")
+            return n
+
+        box.on_edit = words
+        words()
+
+        def close():
+            self._popouts.pop(box.target["id"], None)
+            win.destroy()
+
+        def fit():
+            if box.target.get("type") in ("text", "box", "window"):
+                self._fit_text_box(box.target)
+                self.hint("The box on your page is now just tall enough for the text.")
+        bevel_button(status, "Close", close).pack(side="right", padx=4, pady=2)
+        if target.get("type") in ("text", "box", "window"):
+            bevel_button(status, "Fit box to text", fit,
+                         tip="Make the box on your page exactly as tall as the writing").pack(side="right",
+                                                                                              pady=2)
+        win.protocol("WM_DELETE_WINDOW", close)
+        win.bind("<Escape>", lambda e: close())
+        box.t.focus_set()
+        box.t.mark_set("insert", "end-1c")
+        box.t.see("insert")
+
+    def _rebind_popouts(self):
+        """After undo / open, point each pop-out at the element with its id, or close it."""
+        found = {el["id"]: el for p in self.project["pages"] for el in p["elements"]}
+        for eid, (win, box) in list(self._popouts.items()):
+            el = found.get(eid)
+            if el is None or not win.winfo_exists():
+                self._popouts.pop(eid, None)
+                if win.winfo_exists():
+                    win.destroy()
+            elif el is not box.target:
+                box.target = el
+                box.load()
+
+    def _fit_text_box(self, el, grow_only=False):
+        """Set a text / box / window's height to fit its writing."""
+        fargs = (el.get("font", ""), el.get("size", 16), el.get("bold"), el.get("italic"))
+        t, w = el["type"], int(el["w"])
+        if t == "text":
+            pad = 4 if el.get("bg") else 0
+            need = self._draw_rich(el, 0, 0, w - pad * 2, fargs, "", el["align"], (), measure=True) + pad * 2 + 4
+        elif t == "box":
+            bw = int(el["border_width"]) if el["border"] != "none" else 0
+            need = self._draw_rich(el, 0, 0, w - 2 * bw - 16, fargs, "", "left", (), measure=True) + 2 * bw + 20
+        else:
+            need = self._draw_rich(el, 0, 0, w - 24, fargs, "", "left", (), measure=True) + 50
+        need = max(20, int(need))
+        if need == el["h"] or (grow_only and need < el["h"]):
+            return
+        if not grow_only:
+            self.push_undo()
+        delta, bottom = need - el["h"], el["y"] + el["h"]
+        el["h"] = need
+        page = next((p for p in self.project["pages"] if any(e is el for e in p["elements"])), None)
+        if page and delta > 0:  # like a word processor: whatever sits below moves down to make room
+            for other in page["elements"]:
+                if other is not el and other["y"] >= bottom - 4 and other["x"] < el["x"] + el["w"] \
+                        and other["x"] + other["w"] > el["x"]:
+                    other["y"] += delta
+            low = max(e["y"] + e["h"] for e in page["elements"])
+            if low + 20 > int(page["height"]):
+                page["height"] = low + 40
+        self.mark_dirty()
+        if page is self.page:
+            self.redraw()
+            self._sync_geometry(el)
+
+    def _ask_link(self, current="", parent=None):
         """Small dialog: returns a link target, "" to remove the link, or None if cancelled."""
-        win = tk.Toplevel(self)
+        parent = parent or self
+        win = tk.Toplevel(parent)
         win.title("Make a Link")
         win.configure(bg=GRAY)
-        win.transient(self)
+        win.transient(parent)
         win.resizable(False, False)
         title_bar(win, "Make a Link").pack(fill="x")
         body = tk.Frame(win, bg=GRAY)
@@ -4103,8 +4716,8 @@ class App(tk.Tk):
         cb.bind("<Return>", ok)
         win.bind("<Escape>", lambda e: win.destroy())
         win.update_idletasks()
-        win.geometry(f"+{self.winfo_rootx() + self.winfo_width() // 2 - win.winfo_width() // 2}"
-                     f"+{self.winfo_rooty() + 200}")
+        win.geometry(f"+{parent.winfo_rootx() + parent.winfo_width() // 2 - win.winfo_width() // 2}"
+                     f"+{parent.winfo_rooty() + min(200, parent.winfo_height() // 3)}")
         win.grab_set()
         self.wait_window(win)
         return result["v"]
@@ -4122,6 +4735,8 @@ class App(tk.Tk):
         if self._loading or target.get(key) == value:
             return
         self.push_undo((id(target), key))
+        if target is self.page and key == "title":
+            self._retitle(target, value)
         target[key] = value
         self.mark_dirty()
         if target is self.page:
@@ -4364,6 +4979,14 @@ MORE ELEMENTS
     using each visitor's own clock. Try the Christmas / Halloween / New Year buttons.
   * Gallery: double-click it (or drop pictures on it) to add pictures. On your web page,
     clicking a thumbnail shows the full picture.
+  * Blog Posts: lists the posts of one of your blogs, newest first, with their dates and
+    first few words. Put one on your home page set to "newest 3" for a "What's new" box.
+
+WRITING
+  * Words the spell checker doesn't know get a red line. Right-click one for suggestions,
+    or to add it to your own dictionary. Turn it off in Edit > Check Spelling as You Type.
+  * For long text, press "Write in a big window" under the text box. What you type there
+    goes straight onto your page, and the box grows (pushing things below it down).
 
 SELECTING SEVERAL THINGS
   * Shift+click items (on the page or in Layers) to select more than one, or drag a box
@@ -4437,6 +5060,13 @@ PAGES
   * Use the Pages list (bottom left) to add pages. The first page is your home page (index.html).
   * A Nav Bar automatically links to every page. Links and Buttons can point to any page
     or to a web address.
+
+BLOGS
+  * Pages > + Add > New Blog makes a blog page with a Blog Posts list and a first post.
+  * + Add > New Blog Post adds a post, dated today. Posts sit under their blog in the
+    Pages list. Change a post's date in its Page Settings.
+  * The blog page lists its posts by date by itself. Nav Bars link to the blog, not to
+    every post.
 
 PUBLISHING
   * File > Save keeps your project (.wm98) so you can work on it later.
